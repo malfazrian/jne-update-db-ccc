@@ -1,0 +1,15 @@
+{
+  "table_reference": "\\\\<INTERNAL_SERVER>\\D\\<USER_FOLDER>\\references\\Table_Reference.xlsx",
+  "status_pod_excel_path": "\\\\<INTERNAL_SERVER>\\D\\<SHARED_FOLDER>\\Master_Reference\\Status_POD.xlsx",
+  "posisi_file": "\\\\<INTERNAL_SERVER>\\<SHARED_FOLDER>\\Master_Reference\\Tabel_Reference.xlsx",
+  "hub_file": "\\\\<INTERNAL_SERVER>\\D\\<SHARED_FOLDER>\\Master_Reference\\Tabel_HUB.xlsx",
+  "input_base_path": "\\\\<INTERNAL_SERVER>",
+  "input_months": 3,
+  "chunk_size": 20000,
+  "step1_max_workers": 3,
+  "archive_retention_days": 14,
+  "apex_hosts": ["host_01", "host_02", "host_03", "host_04"],
+  "apex_username": "<APEX_USERNAME>",
+  "apex_password": "<APEX_PASSWORD>",
+  "apex_headless": true
+}

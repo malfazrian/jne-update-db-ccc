@@ -1,0 +1,7 @@
+pandas
+numpy
+openpyxl
+selenium
+requests
+python-dateutil
+pywin32

@@ -38,7 +38,7 @@ class StatusProcessor:
             df.columns = df.columns.str.strip()
 
             if 'AWB' in df.columns:
-                df['AWB'] = df['AWB'].astype(str)
+                df['AWB'] = df['AWB'].astype('string')
             else:
                 print(f"WARNING: Column 'AWB' not found in {file_path}")
                 print("Columns:", df.columns.tolist())
@@ -76,12 +76,6 @@ class StatusProcessor:
 
         else:
             raise ValueError(f"Path not found: {path}")
-
-        # =============================
-        # Remove duplicate AWB
-        # =============================
-        if 'AWB' in df.columns:
-            df = df.drop_duplicates(subset=['AWB'], keep='first')
 
         return df
 
@@ -184,22 +178,18 @@ class StatusProcessor:
     def merge_status_pod(self, df: pd.DataFrame) -> pd.DataFrame:
         """Merge with Status_POD for Status POD Update and Status Irregularity."""
         df = df.copy()
+        df['NEWCODING'] = df['NEWCODING'].astype('string')
+        df['IREG_CODE'] = df['IREG_CODE'].astype('string')
+        status_pod = self.status_pod_df.copy()
+        status_pod['POD_CODE'] = status_pod['POD_CODE'].astype('string')
         
-        # Convert column types to string for consistent merging
-        df['NEWCODING'] = df['NEWCODING'].fillna('').astype(str).str.strip()
-        df['IREG_CODE'] = df['IREG_CODE'].fillna('').astype(str).str.strip()
-        
-        # Ensure POD_CODE in status_pod_df is string
-        status_pod_cleaned = self.status_pod_df.copy()
-        status_pod_cleaned['POD_CODE'] = status_pod_cleaned['POD_CODE'].fillna('').astype(str).str.strip()
-        
-        # Merge for Status POD Update - select only necessary columns
-        status_pod_update = status_pod_cleaned[['POD_CODE', 'Status POD Update']].drop_duplicates()
+        # Power Query uses exact joins and preserves duplicate reference rows.
+        status_pod_update = status_pod[['POD_CODE', 'Status POD Update']]
         df = df.merge(status_pod_update, left_on='NEWCODING', right_on='POD_CODE', how='left')
         df = df.drop(columns=['POD_CODE'], errors='ignore')
         
         # Merge for Status Irregularity - select only necessary columns and rename
-        status_irregularity = status_pod_cleaned[['POD_CODE', 'Status POD Update']].drop_duplicates()
+        status_irregularity = status_pod[['POD_CODE', 'Status POD Update']]
         status_irregularity = status_irregularity.rename(columns={'Status POD Update': 'Status Irregularity'})
         df = df.merge(status_irregularity, left_on='IREG_CODE', right_on='POD_CODE', how='left')
         df = df.drop(columns=['POD_CODE'], errors='ignore')

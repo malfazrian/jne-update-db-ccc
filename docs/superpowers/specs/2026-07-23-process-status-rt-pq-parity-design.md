@@ -32,8 +32,10 @@ source for that lookup.
   choosing `HBG_DATE` for `OM/HVO/HBG Date RT`.
 - Reproduce the final `Cek Inbound Banmas` value, including
   `On Forward from <AREA_HVO>`.
-- Match the final Power Query output column selection/order and exclude its
-  temporary columns. Preserve the Python-only masking and multi-file source.
+- Match `Table.ReorderColumns` semantics: put the recorded columns first while
+  retaining unlisted source columns afterward. Exclude only columns explicitly
+  removed by the M query and its temporary calculation columns. Preserve the
+  Python-only masking and multi-file source.
 - Reproduce `Text.AfterDelimiter` semantics for valid AWBs. For delimiter-free
   AWBs, return a missing value instead of aborting the entire multi-file batch;
   this is the safe tabular equivalent of a Power Query cell error.
@@ -57,7 +59,7 @@ Add focused pytest tests against in-memory DataFrames for:
 - `OM_HVO`/HBG date precedence;
 - Banmas and on-forward labeling;
 - AWB extraction and preserved masking;
-- final output schema.
+- final output ordering and retention of unlisted source columns.
 
 Run the focused test file, then the complete available test suite and a Python
 compile check.

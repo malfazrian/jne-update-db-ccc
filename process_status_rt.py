@@ -62,7 +62,9 @@ class RTStatusProcessor:
         """Perform initial transformations."""
         df = df.copy()
         df = df.replace("", np.nan)
-        df["AWB - Copy"] = df["AWB"].astype(str).str.split("'").str[-1]
+        awb = df["AWB"].astype("string")
+        has_delimiter = awb.str.contains("'", regex=False, na=False)
+        df["AWB - Copy"] = awb.str.split("'", n=1).str[1].where(has_delimiter)
         df['CONTACT'] = '*****'
         df['NOTELP'] = '*****'
         return df
@@ -149,9 +151,6 @@ class RTStatusProcessor:
         df.rename(columns={"Status POD Update": "Status POD Update"}, inplace=True)
 
         # VLOOKUP IRREGULARITY
-        df["IREG_CODE"] = df["IREG_CODE"].fillna("").astype(str).str.strip()
-        status_pod["POD_CODE"] = status_pod["POD_CODE"].astype(str).str.strip()
-
         irreg_lookup = status_pod[["POD_CODE", "Status POD Update"]].rename(
             columns={"Status POD Update": "Status Irregularity"}
         )

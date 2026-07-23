@@ -68,9 +68,9 @@ class TemplateProcessor:
             .combine_first(awb["RESULT_1ST_ATTEMPT"])
         )
 
-        # Ensure same dtype for merge key
-        awb["CODING_UNDEL"] = awb["CODING_UNDEL"].fillna("").astype(str)
-        coding_undel["Coding Undel"] = coding_undel["Coding Undel"].fillna("").astype(str)
+        awb["CODING_UNDEL"] = awb["CODING_UNDEL"].astype("string")
+        coding_undel = coding_undel.copy()
+        coding_undel["Coding Undel"] = coding_undel["Coding Undel"].astype("string")
 
         awb = awb.merge(
             coding_undel[["Coding Undel", "Remark_English"]],
@@ -89,7 +89,8 @@ class TemplateProcessor:
             + " "
             + awb["TGL_ENTRY"].dt.year.astype(str)
         )
-        awb["PERIODE_WEEK"] = "WEEK " + awb["TGL_ENTRY"].dt.isocalendar().week.astype(str)
+        sunday_week = awb["TGL_ENTRY"].dt.strftime("%U").astype("Int64").clip(lower=1)
+        awb["PERIODE_WEEK"] = "WEEK " + sunday_week.astype(str)
 
         # PAYMENT METHOD
         awb["PAYMENT_METHODE"] = np.where(
@@ -99,14 +100,27 @@ class TemplateProcessor:
         )
 
         # VLOOKUP SHIPPER
+        industry_column = next(
+            (column for column in ("CUST_INDUSTRY_NEW", "INDUSTRI_NEW") if column in shipper_group.columns),
+            None,
+        )
+        shipper_columns = [
+            "CUST_ID_2", "CUST_NAME_GROUPING", "BIG_GROUPING_CUST",
+            "PIC_NAME_NEW RELATION", "PIC SUPPORT DATA", "CATEGORY",
+            "REFERENCE CUST CCC",
+        ]
+        if industry_column:
+            shipper_columns.append(industry_column)
         awb = awb.merge(
-            shipper_group,
+            shipper_group[shipper_columns],
             left_on="ID_ACCOUNT",
             right_on="CUST_ID_2",
             how="left"
         )
         awb.rename(columns={
-            "CUST_NAME_GROUPING": "GROUPING_SHIPPER"
+            "CUST_NAME_GROUPING": "GROUPING_SHIPPER",
+            "CUST_INDUSTRY_NEW": "CUST_INDUSTRY",
+            "INDUSTRI_NEW": "CUST_INDUSTRY",
         }, inplace=True)
 
         # USER ENTRY
@@ -121,8 +135,9 @@ class TemplateProcessor:
         awb["DEPT"] = awb["DEPT"].fillna("NON CCC")
 
         # POD CCC
-        awb["CODING"] = awb["CODING"].fillna("").astype(str).str.strip()
-        pod_cod_ccc["CODE"] = pod_cod_ccc["CODE"].fillna("").astype(str).str.strip()
+        awb["CODING"] = awb["CODING"].astype("string")
+        pod_cod_ccc = pod_cod_ccc.copy()
+        pod_cod_ccc["CODE"] = pod_cod_ccc["CODE"].astype("string")
 
         awb = awb.merge(
             pod_cod_ccc[["CODE", "CATEGORY"]],

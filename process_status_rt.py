@@ -297,27 +297,32 @@ class RTStatusProcessor:
         df.rename(columns={"AREA_2": "AREA_HVO", "3LC": "3LC_HVO"}, inplace=True)
         df.drop(columns=["HVO_DESTINATION_NAME"], inplace=True)
 
+        pra_banmas = df["PRA_RUNSHEET_NAME"].isin(banmas_courier)
+        hvi_banmas = (
+            (df["HVI_NO"].astype(str).str[:3] == "CGK") &
+            (df["AREA_HVI"] == "Return Bandara Mas")
+        )
+
         # Cek Inbound Banmas
         df["Cek Inbound Banmas"] = None
         df.loc[
-            df["PRA_RUNSHEET_NAME"].isin(banmas_courier) |
-            ((df["HVI_NO"].astype(str).str[:3] == "CGK") & (df["AREA_HVI"] == "Return Bandara Mas")),
+            pra_banmas | hvi_banmas,
             "Cek Inbound Banmas"
         ] = "Inbound Banmas"
 
         # Date Inbound Banmas
         df["Date Inbound Banmas"] = None
-        df.loc[df["PRA_RUNSHEET_NAME"].isin(banmas_courier), "Date Inbound Banmas"] = df["PRA_RUNSHEET_DATE"]
+        df.loc[pra_banmas, "Date Inbound Banmas"] = df["PRA_RUNSHEET_DATE"]
         df.loc[
-            (df["HVI_NO"].astype(str).str[:3] == "CGK") & (df["AREA_HVI"] == "Return Bandara Mas"),
+            ~pra_banmas & hvi_banmas,
             "Date Inbound Banmas"
         ] = df["HVI_DATE"]
 
         # User Inbound Banmas
         df["User Inbound Banmas"] = None
-        df.loc[df["PRA_RUNSHEET_NAME"].isin(banmas_courier), "User Inbound Banmas"] = df["PRA_RUNSHEET_NAME"]
+        df.loc[pra_banmas, "User Inbound Banmas"] = df["PRA_RUNSHEET_NAME"]
         df.loc[
-            (df["HVI_NO"].astype(str).str[:3] == "CGK") & (df["AREA_HVI"] == "Return Bandara Mas"),
+            ~pra_banmas & hvi_banmas,
             "User Inbound Banmas"
         ] = "HVI Return Banmas"
 
@@ -325,6 +330,11 @@ class RTStatusProcessor:
         df["DEST_REV"] = df["DEST"]
         df.loc[df["Cek Inbound Banmas"] == "Inbound Banmas", "DEST_REV"] = "CCC"
         df.loc[df["Cek Inbound Banmas"].isna() & df["3LC_HVI"].notna(), "DEST_REV"] = df["3LC_HVI"]
+
+        on_forward = (df["DEST_REV"] == "CCC") & df["Cek Inbound Banmas"].isna()
+        df.loc[on_forward, "Cek Inbound Banmas"] = (
+            "On Forward from " + df.loc[on_forward, "AREA_HVO"].fillna("")
+        ).str.rstrip()
 
         return df
 
@@ -346,9 +356,14 @@ class RTStatusProcessor:
         df["ORG_DEST"] = df["3LC_ORG"] == df["DEST"].astype(str).str[:3]
 
         # OM/HVO/HBG DATE RT
+        df["OM_HVO"] = np.where(
+            df["OUTBOUND_MANIFEST_DATE"].isna() & df["ORG_DEST"],
+            df["1ST_HVO_DATE"],
+            df["OUTBOUND_MANIFEST_DATE"]
+        )
         df["OM/HVO/HBG Date RT"] = np.where(
             df["HBG_DATE"].isna(),
-            df["OUTBOUND_MANIFEST_DATE"],
+            df["OM_HVO"],
             df["HBG_DATE"]
         )
 

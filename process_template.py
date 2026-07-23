@@ -104,13 +104,19 @@ class TemplateProcessor:
             (column for column in ("CUST_INDUSTRY_NEW", "INDUSTRI_NEW") if column in shipper_group.columns),
             None,
         )
+        grouping_column = next(
+            (column for column in ("BIG_GROUPING_CUST", "CUST_GROUP") if column in shipper_group.columns),
+            None,
+        )
         shipper_columns = [
-            "CUST_ID_2", "CUST_NAME_GROUPING", "BIG_GROUPING_CUST",
+            "CUST_ID_2", "CUST_NAME_GROUPING",
             "PIC_NAME_NEW RELATION", "PIC SUPPORT DATA", "CATEGORY",
             "REFERENCE CUST CCC",
         ]
         if industry_column:
             shipper_columns.append(industry_column)
+        if grouping_column:
+            shipper_columns.append(grouping_column)
         awb = awb.merge(
             shipper_group[shipper_columns],
             left_on="ID_ACCOUNT",
@@ -121,6 +127,7 @@ class TemplateProcessor:
             "CUST_NAME_GROUPING": "GROUPING_SHIPPER",
             "CUST_INDUSTRY_NEW": "CUST_INDUSTRY",
             "INDUSTRI_NEW": "CUST_INDUSTRY",
+            "CUST_GROUP": "BIG_GROUPING_CUST",
         }, inplace=True)
 
         # USER ENTRY

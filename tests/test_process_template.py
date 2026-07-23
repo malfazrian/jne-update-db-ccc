@@ -38,7 +38,7 @@ def test_process_awb_uses_exact_duplicate_expanding_lookups_and_shipper_mapping(
     })
     shipper = pd.DataFrame({
         "CUST_ID_2": ["A1"], "CUST_NAME_GROUPING": ["Group"],
-        "CUST_INDUSTRY_NEW": ["Bank"], "BIG_GROUPING_CUST": ["BANK BCA"],
+        "INDUSTRI_NEW": ["Bank"], "CUST_GROUP": ["BANK BCA"],
         "PIC_NAME_NEW RELATION": ["PIC"], "PIC SUPPORT DATA": ["Support"],
         "CATEGORY": ["Cat"], "REFERENCE CUST CCC": ["Ref"],
     })
@@ -50,6 +50,7 @@ def test_process_awb_uses_exact_duplicate_expanding_lookups_and_shipper_mapping(
     assert result["REASON RETURN"].tolist() == ["first", "second"]
     assert result["STATUS_VERSI_CCC"].tolist() == ["right", "right"]
     assert result["CUST_INDUSTRY"].tolist() == ["Bank", "Bank"]
+    assert result["BIG_GROUPING_CUST"].tolist() == ["BANK BCA", "BANK BCA"]
     assert result["PERIODE_WEEK"].tolist() == ["WEEK 1", "WEEK 1"]
 
 

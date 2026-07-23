@@ -114,3 +114,22 @@ def test_merge_rt_uses_exact_key_and_empty_rt_still_falls_back():
     )
     assert empty_result.loc[0, "Update Status by RT"] == "Non RT"
     assert empty_result.loc[0, "GROUPING_OTS"] == "Closed"
+
+
+def test_reorder_columns_applies_power_query_cleanup_without_synthesizing():
+    source = pd.DataFrame({
+        "EXTRA": [1, 2],
+        "AWB": ["A", "A"],
+        "STATUS_POD_UPDATE": ["temporary", "temporary"],
+        "Update Status by RT": ["RT Final", "Non RT"],
+        "Posisi 3": ["Origin", "Origin"],
+        "RESPONCIBILITY": ["Destination", "Origin"],
+        "Status RT": ["RT Final", np.nan],
+        "GROUPING_OTS": ["Open", "Closed"],
+    })
+
+    result = processor().reorder_columns(source)
+
+    assert result.columns.tolist() == ["AWB", "RESPONCIBILITY", "STATUS_POD_UPDATE", "EXTRA"]
+    assert result["STATUS_POD_UPDATE"].tolist() == ["RT Final", "Non RT"]
+    assert result["AWB"].tolist() == ["A", "A"]

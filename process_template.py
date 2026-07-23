@@ -185,11 +185,12 @@ class TemplateProcessor:
         )
 
         awb = awb.merge(
-            posisi[["Status", "Posisi after RT", "Posisi after RT2", "GROUPING_OTS"]],
+            posisi[["Status", "Posisi after RT", "Posisi after RT2"]],
             left_on="Update Status by RT",
             right_on="Status",
             how="left"
         )
+        awb.drop(columns=["Status"], inplace=True)
 
         # Update Status by RT
         # Posisi 3
@@ -215,11 +216,7 @@ class TemplateProcessor:
         awb["Posisi Last Status"] = awb["Posisi after RT2"]
 
         # 3LC Last Status
-        cond1 = awb["STATUS_POD_UPDATE"].isin([
-            "RU Origin belum berangkat",
-            "RU Origin Belum Berangkat",
-            "RU Origin - On Forward"
-        ]) | awb["Update Status by RT"].isin([
+        cond1 = (awb["STATUS_POD_UPDATE"] == "RU Origin belum berangkat") | awb["Update Status by RT"].isin([
             "RU Origin Belum Berangkat",
             "RU Origin - On Forward"
         ])
@@ -252,11 +249,19 @@ class TemplateProcessor:
             suffixes=("", "_LS")
         )
 
-        awb.rename(columns={
-            "3 LC": "3 LC LS",
-            "REGION": "Regional Last Status",
-            "ZONA_LS": "Zona Last Status"
-        }, inplace=True)
+        awb.rename(columns={"3 LC": "3 LC LS", "ZONA_LS": "Zona Last Status"}, inplace=True)
+        if "REGION_LS" in awb.columns:
+            awb.rename(columns={"REGION_LS": "Regional Last Status"}, inplace=True)
+        else:
+            awb.rename(columns={"REGION": "Regional Last Status"}, inplace=True)
+
+        awb = awb.merge(
+            posisi[["Status", "GROUPING_OTS"]],
+            left_on="Update Status by RT",
+            right_on="Status",
+            how="left",
+        )
+        awb.drop(columns=["Status"], inplace=True)
 
         return awb
     
@@ -269,7 +274,7 @@ class TemplateProcessor:
         awb["Status_Update2"] = awb["Status_Update"]
 
         mask_ring1 = (awb["Status_Update"] == "Un Runsheet") & (awb["ZONA"] == "A")
-        mask_ring2 = (awb["Status_Update"] == "Un Runsheet") & (awb["ZONA"] != "A")
+        mask_ring2 = (awb["Status_Update"] == "Un Runsheet") & (~awb["ZONA"].eq("A"))
 
         awb.loc[mask_ring1, "Status_Update2"] = "Un Runsheet Ring 1"
         awb.loc[mask_ring2, "Status_Update2"] = "Un Runsheet Ring 2"
@@ -476,7 +481,21 @@ class TemplateProcessor:
         return df
 
     def reorder_columns(self, awb: pd.DataFrame) -> pd.DataFrame:
-        """Reorder columns to the specified order and keep only wanted columns."""
+        """Apply Power Query cleanup, final renames, and column ordering."""
+        awb = awb.copy().drop(
+            columns=[
+                "Posisi 3", "REGION", "Status RT", "Cek Manifest RT",
+                "Status_Update", "Status_Update2", "STATUS_POD_UPDATE",
+                "DEST RT 2", "Posisi Last Status", "GROUP_OTS.GROUPING_OTS",
+                "GROUPING_OTS", "3 LC LS", "Posisi after RT", "Posisi after RT2",
+                "Coding Undel", "CUST_ID_2", "USER ID", "AWB - Copy", "DEST_LS",
+            ],
+            errors="ignore",
+        )
+        awb = awb.rename(columns={
+            "Update Status by RT": "STATUS_POD_UPDATE",
+            "Posisi 4": "RESPONCIBILITY",
+        })
         wanted_cols_string = "AWB	ID_ACCOUNT	SHIPPER_NAME	TGL_ENTRY	CONSIGNEE_NAME	ADDR1	ADDR2	ADDR3	CONTACT	NOTELP	NOREF	ORIGIN	DEST	SERVICE	QTY	WEIGHT	GOODS_DESCR	INSURANCE_ID	GOODS_VALUE	INSURANCE_VALUE(+)	AMOUNT	INTRUCTION	NOTICE	HOLD_REASON	RECEIVING	RECEIVING_DATE	OUTBOUND_MANIFEST	OUTBOUND_MANIFEST_DATE	INBOUND_MANIFEST	USER_IM	INBOUND_MANIFEST_DATE	MANIFEST_TRANSIT_AGEN	DATE_TRANSIT	HVO_NO	HVO_DATE	HVO_HUB	HVO_HUB_NAME	HVO_HUB_DESTINATION	HVO_HUB_DESTINATION_NAME	HVI_NO	HVI_DATE	RUNSHEET_NO	DATE_RUNSHEET	RUNSHEET_COURIER_ID	RUNSHEET_COURIER_NAME	CODING	STATUS_POD	TGL_RECEIVED	STATUS_LATITUDE	STATUS_LONGITUDE	AGING	ETD	SLA	CARRER	RECEIVED/REASON	TGL_UPDATE_STATUS_POD	WUS_OUTGOING_CODE	WUS_REMARKS	WUS_DATE	INVOICED	AWB_CANCEL	COD_FLAG	BILNOTE_FLAG	BILNOTE_AMOUNT	REFNO_UOB	SCO_NO	WO/DO/PO	NO_INVOICE	PAYMENT_TYPE	DATE_1ST_ATTEMPT	RESULT_1ST_ATTEMPT	LATLONG_1ST_ATTEMPT	DATE_2ND_ATTEMPT	RESULT_2ND_ATTEMPT	LATLONG_2ND_ATTEMPT	DATE_LAST_ATTEMPT	RESULT_LAST_ATTEMPT	LATLONG_LAST_ATTEMPT	PRA_RUNSHEET_NO	PRA_RUNSHEET_NAME	PRA_RUNSHEET_DATE	CS3_DATE	CONNOTE_RETURN_RT	DATE_CONNOTE_RETURN_RT	CONNOTE_RETURN_RF	DATE_CONNOTE_RETURN_RF	USER_CONNOTE	USER_ZONE_CONNOTE	CONFIRM_SHIPMENT_UNDEL	TRANSIT_MANIFEST	TRANSIT_MANIFEST_DATE	TRANSIT_MANIFEST_USER	IREG_MANIFEST	IREG_CODE	IREG_DATE	URL_TTD	URL_FOTO	USER_OM	USER_RECEIVING	AGING_ONGOING	CLAIM_NO	CLAIM_DOC_NO	CLAIM_DATE	NO_CNOTE_FW	ORIGIN_FW	DEST_FW	CODING_STATUS_FW	DESC_STATUS_FW	HBG_NO	HBG_DATE	1ST_HVO_NO	1ST_HVO_DATE	1ST_HVO_USER	LAST_HVO_NO	LAST_HVO_DATE	LAST_HVO_USER	MANIFEST_TRANSIT_SUBAGEN_NO	MANIFEST_TRANSIT_SUBAGEN_DATE	MANIFEST_INBOUND_SUBAGEN_NO	MANIFEST_INBOUND_SUBAGEN_DATE	BAG_NO	LATEST_SM_NO	LATEST_SM_DATE	1ST_PREVIOUS_SM_NO	1ST_PREVIOUS_SM_DATE	2ND_PREVIOUS_SM_NO	2ND_PREVIOUS_SM_DATE	1ST_TRANSIT_MANIFEST_NO	1ST_TRANSIT_MANIFEST_DATE	2ND_TRANSIT_MANIFEST_NO	2ND_TRANSIT_MANIFEST_DATE	3RD_TRANSIT_MANIFEST_NO	3RD_TRANSIT_MANIFEST_DATE	LAST_TRANSIT_MANIFEST_NO	LAST_TRANSIT_MANIFEST_DATE	MTI_USER	MTS_USER	HO_COURIER_NO	HO_COURIER_DATE	WAREHOUSE_DATE	OFFICE_DATE	IRREG_REMAKS	BPIK	ZONE_USER_ENTRI	CORRECT_DESTINATION	CORRECT_SERVICE	CORRECT_AMOUNT	HACB_NO	HACB_DATE	HACB_USER	HBAG_NO	HBAG_DATE	HBAG_USER	PICKUP_DATE	PICKUP_STATUS	PICKUP_COURIER_ID	1ST_RUNSHEET_DATE	1ST_RUNSHEET_COURIERID	URL_CHAT	SINGLE_LEG	LAST_DATE_DO	NO_RCW	DATE_RCW	USER_RCW	DATE_LPR	NO_LPR	NO_RDO	DATE_RDO	NO_DO	PROJECT_KR	HO_OFFICE_NO	HO_OFFICE_DATE	LATEST_SM_ORIGIN	LATEST_SM_DEST	1ST_PREVIOUS_SM_ORIGIN	1ST_PREVIOUS_SM_DEST	2ND_PREVIOUS_SM_ORIGIN	2ND_PREVIOUS_SM_DEST	TGL_TARIK_REPORT	RESPONCIBILITY	STATUS_VERSI_CCC	STATUS_POD_UPDATE	1ST_ATTEMPT_DATE	AGING_1ST	CAREER_1ST	AGING_POD	CARRER_POD	CODING_UNDEL	REASON RETURN	3 LC DEST	NAMA KAB/KOTA 2	REGIONAL	ZONA	GROUPING_SHIPPER	CATEGORY	REFERENCE CUST CCC	PAYMENT_METHODE	CUST_INDUSTRY	BIG_GROUPING_CUST	PIC_NAME_NEW RELATION	PIC SUPPORT DATA	UNIT	DEPT	DATE	PERIODE	PERIODE_WEEK	ORIGIN RT	DEST RT	3LC Last Status	Regional Last Status	Zona Last Status	OTS by CT	PERIODE_OTS	CLOSING_OTS	CODING_RT	RECEIVED/REASON_RT	Return Date"
         wanted_columns = [
             col.strip()
@@ -484,14 +503,9 @@ class TemplateProcessor:
             if col.strip() != ""
         ]
 
-        missing = set(wanted_columns) - set(awb.columns)
-
-        for col in missing:
-            awb[col] = None
-
-        awb = awb[wanted_columns]
-
-        return awb
+        preferred = [column for column in wanted_columns if column in awb.columns]
+        remaining = [column for column in awb.columns if column not in preferred]
+        return awb.loc[:, preferred + remaining]
 
     def _convert_date_columns(self, df: pd.DataFrame) -> pd.DataFrame:
         """Convert columns that look like dates to ``datetime64``.
@@ -609,8 +623,8 @@ class TemplateProcessor:
         shipper_group, coding_undel, tabel_zona, pod_cod_ccc, user_entry, posisi = self.load_references()
 
         awb = self.process_awb(awb, tabel_zona, coding_undel, shipper_group, user_entry, pod_cod_ccc)
-        awb = self.merge_rt(awb, rt, posisi, tabel_zona)
         awb = self.revise_status_pod_non_rt(awb)
+        awb = self.merge_rt(awb, rt, posisi, tabel_zona)
         awb = self.add_final_columns(awb)
         awb = self.add_aging_carrer(awb)
 
@@ -618,15 +632,6 @@ class TemplateProcessor:
 
         # Convert any date-like columns to datetime so Excel will recognize them
         awb = self._convert_date_columns(awb)
-
-        # Remove duplicate AWB entries after normalizing Excel/text variants.
-        awb, removed_count = TemplateSaver.deduplicate_awb(
-            awb,
-            status_column="STATUS_POD_UPDATE",
-        )
-
-        if removed_count:
-            print(f"Removed {removed_count} duplicate AWB row(s) from template result")
 
         # Handle output splitting
         self._save_output(awb)

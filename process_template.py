@@ -627,8 +627,14 @@ class TemplateProcessor:
         # Convert any date-like columns to datetime so Excel will recognize them
         awb = self._convert_date_columns(awb)
 
-        # Remove duplicate AWB entries
-        awb = awb.drop_duplicates(subset=['AWB'])
+        # Remove duplicate AWB entries after normalizing Excel/text variants.
+        awb, removed_count = TemplateSaver.deduplicate_awb(
+            awb,
+            status_column="STATUS_POD_UPDATE",
+        )
+
+        if removed_count:
+            print(f"Removed {removed_count} duplicate AWB row(s) from template result")
 
         # Handle output splitting
         self._save_output(awb)

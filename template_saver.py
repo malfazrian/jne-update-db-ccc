@@ -11,6 +11,60 @@ EXCEL_MAX_DATA_ROWS = EXCEL_MAX_ROWS - 1
 
 
 class TemplateSaver:
+    CLOSE_STATUSES = {'Success', 'Return Shipper'}
+
+    @staticmethod
+    def normalize_awb_value(value):
+        if pd.isna(value):
+            return ""
+
+        text = str(value).strip()
+
+        while text.startswith("'"):
+            text = text[1:].strip()
+
+        if text.endswith(".0") and text[:-2].isdigit():
+            text = text[:-2]
+
+        return text
+
+    @classmethod
+    def normalize_awb_series(cls, series):
+        return series.map(cls.normalize_awb_value)
+
+    @classmethod
+    def deduplicate_awb(cls, df, status_column=None):
+        if df.empty or "AWB" not in df.columns:
+            return df.copy(), 0
+
+        work = df.copy()
+        work["_AWB_DEDUP_KEY"] = cls.normalize_awb_series(work["AWB"])
+        work["_AWB_ORIGINAL_ORDER"] = range(len(work))
+
+        if status_column and status_column in work.columns:
+            work["_AWB_CLOSE_PRIORITY"] = work[status_column].isin(cls.CLOSE_STATUSES).astype(int)
+            work = work.sort_values(
+                ["_AWB_CLOSE_PRIORITY", "_AWB_ORIGINAL_ORDER"],
+                ascending=[False, True],
+                kind="mergesort",
+            )
+
+        duplicate_mask = (
+            work["_AWB_DEDUP_KEY"].ne("")
+            & work["_AWB_DEDUP_KEY"].duplicated(keep="first")
+        )
+        removed_count = int(duplicate_mask.sum())
+
+        work = work.loc[~duplicate_mask].sort_values("_AWB_ORIGINAL_ORDER", kind="mergesort")
+
+        helper_cols = [
+            "_AWB_DEDUP_KEY",
+            "_AWB_ORIGINAL_ORDER",
+            "_AWB_CLOSE_PRIORITY",
+        ]
+        work = work.drop(columns=[col for col in helper_cols if col in work.columns])
+
+        return work, removed_count
 
     def get_next_open_filename(self, base_dir, month_code, ext):
 
@@ -147,6 +201,17 @@ class TemplateSaver:
         # Replace ALL NA / NaN / NaT with None in one pass
         df = df.astype(object).where(pd.notna(df), None)
 
+        # Ensure AWB column values are exported with a leading single-quote
+        if "AWB" in df.columns:
+            def _ensure_quote(x):
+                if x is None:
+                    return None
+                s = str(x)
+                if s.startswith("'"):
+                    return s
+                return "'" + s
+
+            df["AWB"] = df["AWB"].apply(_ensure_quote)
         # Materialise to nested Python lists in one C-level call
         # (much faster than itertuples for large DataFrames)
         data = df.values.tolist()
@@ -195,10 +260,33 @@ class TemplateSaver:
 
     def save(self, awb, base_dir):
 
-        close_mask = awb['STATUS_POD'].isin(['Success', 'Return Shipper'])
+        awb, removed_count = self.deduplicate_awb(awb, status_column="STATUS_POD_UPDATE")
 
-        close_df = awb[close_mask]
-        open_df = awb[~close_mask]
+        if removed_count:
+            print(f"Removed {removed_count} duplicate AWB row(s) before OPEN/CLOSE split")
+
+        close_mask = awb['STATUS_POD_UPDATE'].isin(self.CLOSE_STATUSES)
+
+        close_df, close_removed = self.deduplicate_awb(awb[close_mask])
+        open_df, open_removed = self.deduplicate_awb(awb[~close_mask])
+
+        close_keys = {
+            key
+            for key in self.normalize_awb_series(close_df["AWB"]).dropna()
+            if key
+        }
+
+        if close_keys and not open_df.empty:
+            open_keys = self.normalize_awb_series(open_df["AWB"])
+            before_open = len(open_df)
+            open_df = open_df.loc[~open_keys.isin(close_keys)].copy()
+            open_removed += before_open - len(open_df)
+
+        if close_removed:
+            print(f"Removed {close_removed} duplicate AWB row(s) from CLOSE output")
+
+        if open_removed:
+            print(f"Removed {open_removed} duplicate AWB row(s) from OPEN output")
 
         ext = ".xlsx"
 
@@ -235,11 +323,11 @@ class TemplateSaver:
         month_code = self.get_month_code(output_df, base_dir)
 
         # pastikan AWB string bersih
-        source_df["AWB"] = source_df["AWB"].astype(str).str.strip()
-        output_df["AWB"] = output_df["AWB"].astype(str).str.strip()
+        source_df["AWB"] = self.normalize_awb_series(source_df["AWB"])
+        output_df["AWB"] = self.normalize_awb_series(output_df["AWB"])
 
-        input_awb = set(source_df["AWB"].dropna())
-        output_awb = set(output_df["AWB"].dropna())
+        input_awb = {awb for awb in source_df["AWB"].dropna() if awb}
+        output_awb = {awb for awb in output_df["AWB"].dropna() if awb}
 
         print(f"Input AWB count: {len(input_awb)}")
         print(f"Output AWB count: {len(output_awb)}")

@@ -452,12 +452,30 @@ class RTStatusProcessor:
         return df
 
     def clean_columns(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Reorder and select specific columns."""
+        """Remove query helpers and apply Power Query-style column ordering."""
+        df = df.drop(
+            columns=[
+                "NEWCODING", "Status POD Update", "Status Irregularity",
+                "Revisi CL1", "Revisi Invalid", "Revisi Status Origin",
+                "Revisi Status Open POD", "Revisi Undel", "Revisi Hold WH",
+                "JNAT/JNXB", "AREA_HVI", "3LC_HVI", "AREA_HVO", "3LC_HVO",
+                "3LC_ORG", "ORG_DEST", "OM_HVO", "POD Date", "IM/HVI Date RT",
+            ],
+            errors="ignore",
+        )
         ordered_columns = [
             "AWB", "AWB - Copy", "ID_ACCOUNT", "SHIPPER_NAME", "TGL_ENTRY", "CONSIGNEE_NAME", "ADDR1", "ADDR2", "LAST_OFFICE_DATE", "LAST_WAREHOUSE_DATE", "ADDR3", "CONTACT", "NOTELP", "NOREF", "ORIGIN", "DEST", "SERVICE", "QTY", "WEIGHT", "GOODS_DESCR", "INSURANCE_ID", "GOODS_VALUE", "INSURANCE_VALUE(+)", "AMOUNT", "INTRUCTION", "NOTICE", "HOLD_REASON", "RECEIVING", "RECEIVING_DATE", "OUTBOUND_MANIFEST", "OUTBOUND_MANIFEST_DATE", "INBOUND_MANIFEST", "USER_IM", "INBOUND_MANIFEST_DATE", "MANIFEST_TRANSIT_AGEN", "DATE_TRANSIT", "HVO_NO", "HVO_DATE", "HVO_HUB", "HVO_HUB_NAME", "HVO_HUB_DESTINATION", "HVO_HUB_DESTINATION_NAME", "HVI_NO", "HVI_DATE", "RUNSHEET_NO", "DATE_RUNSHEET", "RUNSHEET_COURIER_ID", "RUNSHEET_COURIER_NAME", "CODING", "STATUS_POD", "Status_Update", "TGL_RECEIVED", "STATUS_LATITUDE", "STATUS_LONGITUDE", "AGING", "ETD", "SLA", "CARRER", "RECEIVED/REASON", "TGL_UPDATE_STATUS_POD", "WUS_OUTGOING_CODE", "WUS_REMARKS", "WUS_DATE", "INVOICED", "AWB_CANCEL", "COD_FLAG", "BILNOTE_FLAG", "BILNOTE_AMOUNT", "REFNO_UOB", "SCO_NO", "WO/DO/PO", "NO_INVOICE", "PAYMENT_TYPE", "DATE_1ST_ATTEMPT", "RESULT_1ST_ATTEMPT", "LATLONG_1ST_ATTEMPT", "DATE_2ND_ATTEMPT", "RESULT_2ND_ATTEMPT", "LATLONG_2ND_ATTEMPT", "DATE_LAST_ATTEMPT", "RESULT_LAST_ATTEMPT", "LATLONG_LAST_ATTEMPT", "PRA_RUNSHEET_NO", "PRA_RUNSHEET_NAME", "PRA_RUNSHEET_DATE", "CS3_DATE", "CONNOTE_RETURN_RT", "DATE_CONNOTE_RETURN_RT", "CONNOTE_RETURN_RF", "DATE_CONNOTE_RETURN_RF", "USER_CONNOTE", "USER_ZONE_CONNOTE", "CONFIRM_SHIPMENT_UNDEL", "TRANSIT_MANIFEST", "TRANSIT_MANIFEST_DATE", "TRANSIT_MANIFEST_USER", "IREG_MANIFEST", "IREG_CODE", "IREG_DATE", "URL_TTD", "URL_FOTO", "USER_OM", "USER_RECEIVING", "AGING_ONGOING", "CLAIM_NO", "CLAIM_DOC_NO", "CLAIM_DATE", "NO_CNOTE_FW", "1ST_HVO_NO", "1ST_HVO_DATE", "1ST_HVO_USER", "LAST_HVO_NO", "LAST_HVO_DATE", "LAST_HVO_USER", "MANIFEST_TRANSIT_SUBAGEN_NO", "MANIFEST_TRANSIT_SUBAGEN_DATE", "MANIFEST_INBOUND_SUBAGEN_NO", "MANIFEST_INBOUND_SUBAGEN_DATE", "BAG_NO", "LATEST_SM_NO", "LATEST_SM_DATE", "1ST_PREVIOUS_SM_NO", "1ST_PREVIOUS_SM_DATE", "2ND_PREVIOUS_SM_NO", "2ND_PREVIOUS_SM_DATE", "1ST_TRANSIT_MANIFEST_NO", "1ST_TRANSIT_MANIFEST_DATE", "2ND_TRANSIT_MANIFEST_NO", "2ND_TRANSIT_MANIFEST_DATE", "3RD_TRANSIT_MANIFEST_NO", "3RD_TRANSIT_MANIFEST_DATE", "LAST_TRANSIT_MANIFEST_NO", "LAST_TRANSIT_MANIFEST_DATE", "MTI_USER", "MTS_USER", "HO_COURIER_NO", "HO_COURIER_DATE", "WAREHOUSE_DATE", "OFFICE_DATE", "IRREG_REMAKS", "BPIK", "ZONE_USER_ENTRI", "CORRECT_DESTINATION", "CORRECT_SERVICE", "CORRECT_AMOUNT", "HACB_NO", "HACB_DATE", "HACB_USER", "HBAG_NO", "HBAG_DATE", "HBAG_USER", "PICKUP_DATE", "PICKUP_STATUS", "PICKUP_COURIER_ID", "ORIGIN_FW", "DEST_FW", "1ST_RUNSHEET_DATE", "1ST_RUNSHEET_COURIERID", "URL_CHAT", "SINGLE_LEG", "LAST_DATE_DO", "NO_RCW", "DATE_RCW", "USER_RCW", "DATE_LPR", "NO_LPR", "NO_RDO", "DATE_RDO", "NO_DO", "PROJECT_KR", "HO_OFFICE_NO", "HO_OFFICE_DATE", "LATEST_SM_ORIGIN", "LATEST_SM_DEST", "1ST_PREVIOUS_SM_ORIGIN", "1ST_PREVIOUS_SM_DEST", "2ND_PREVIOUS_SM_ORIGIN", "2ND_PREVIOUS_SM_DEST", "CODING_STATUS_FW", "DESC_STATUS_FW", "HBG_NO", "HBG_DATE", "TGL_TARIK_REPORT", "Jenis Pengiriman", "Status Receiving", "Status Outbound", "Status Inbound", "CEK_MANIFEST", "Status_RT", "Status_RT2", "Date Inbound Banmas", "User Inbound Banmas", "DEST_REV", "Cek Inbound Banmas", "Fix_Entry", "OM/HVO/HBG Date RT", "IM/HVI/PRA Date RT", "MTS Date RT", "MTI Date RT", "Return Date", "Return Date 2", "Considered Closed", "Return Date 3", "Return Date Ongoing", "Date R25", "Date R24"
         ]
-        df = df.reindex(columns=ordered_columns)
-        return df
+        preferred = [column for column in ordered_columns if column in df.columns]
+        remaining = [column for column in df.columns if column not in preferred]
+
+        final_dates = [
+            column for column in ("Date R25", "Date R24")
+            if column in preferred or column in remaining
+        ]
+        preferred = [column for column in preferred if column not in final_dates]
+        remaining = [column for column in remaining if column not in final_dates]
+        return df.loc[:, preferred + remaining + final_dates]
 
     def process_rt(self) -> pd.DataFrame:
         """Main processing function for RT status."""

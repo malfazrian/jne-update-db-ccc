@@ -174,3 +174,12 @@ def test_clean_columns_reorders_without_dropping_unlisted_source_columns():
     ]
     assert "PROJECT_KR" in result.columns
     assert result.columns[-2:].tolist() == ["Date R25", "Date R24"]
+    assert result.columns.tolist() == [
+        "AWB",
+        "AWB - Copy",
+        "ID_ACCOUNT",
+        "SHIPPER_NAME",
+        "PROJECT_KR",
+        "Date R25",
+        "Date R24",
+    ]

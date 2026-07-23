@@ -326,7 +326,7 @@ class StatusProcessor:
     def clean_columns(self, df: pd.DataFrame) -> pd.DataFrame:
         """Remove intermediate columns and reorder."""
         columns_to_remove = [
-            "Revisi Hold WH", "Jenis Pengiriman", "Status Receiving", "Status Outbound", 
+            "Revisi Hold WH", "Revisi Irreg", "Revisi OFD", "Jenis Pengiriman", "Status Receiving", "Status Outbound",
             "Status Inbound", "CEK_MANIFEST", "NEWCODING", "Status POD Update", 
             "Status Irregularity", "Revisi CL1", "Revisi Invalid", "Revisi Status Origin", 
             "Revisi Status Open POD", "Revisi Undel", "Revisi Status Un Runsheet"
@@ -371,8 +371,8 @@ class StatusProcessor:
             "2ND_PREVIOUS_SM_ORIGIN", "2ND_PREVIOUS_SM_DEST", "TGL_TARIK_REPORT"
         ]
         existing_cols = [c for c in ordered_columns if c in df.columns]
-        df = df[existing_cols]
-        return df
+        remaining_cols = [c for c in df.columns if c not in existing_cols]
+        return df.loc[:, existing_cols + remaining_cols]
 
     def process_status(self, file_path: str) -> pd.DataFrame:
         """Main processing function."""

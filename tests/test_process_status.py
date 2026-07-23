@@ -115,3 +115,20 @@ def test_revision_comparisons_do_not_mutate_source_columns():
     assert result.loc[0, "DATE_RUNSHEET"] == date_runsheet
     assert result.loc[0, "TGL_TARIK_REPORT"] == report_date
     assert pd.isna(result.loc[0, "CONFIRM_SHIPMENT_UNDEL"])
+
+
+def test_clean_columns_reorders_without_dropping_unlisted_columns():
+    source = pd.DataFrame(
+        columns=[
+            "EXTRA",
+            "Status_Update",
+            "AWB",
+            "Revisi Irreg",
+            "Revisi OFD",
+            "NEWCODING",
+        ]
+    )
+
+    result = make_processor().clean_columns(source)
+
+    assert result.columns.tolist() == ["AWB", "Status_Update", "EXTRA"]

@@ -157,64 +157,41 @@ class TemplateProcessor:
 
         awb = awb.copy()
         rt = rt.copy()
-
-        if rt.empty:
-            print("RT DataFrame is empty. Skipping RT merge.")
-            awb["GROUPING_OTS"] = pd.NA  # Add empty GROUPING_OTS column for consistency
-            awb["Update Status by RT"] = pd.NA  # Add empty Update Status by RT column for consistency
-            return awb
-
-        # CLEAN KEY COLUMNS
-        awb["CONNOTE_RETURN_RT"] = (
-            awb["CONNOTE_RETURN_RT"]
-            .fillna("")
-            .astype(str)
-            .str.replace("'", "", regex=False)
-            .str.strip()
-        )
-
-        rt["AWB - Copy"] = (
-            rt["AWB - Copy"]
-            .fillna("")
-            .astype(str)
-            .str.replace("'", "", regex=False)
-            .str.strip()
-        )
+        rt_columns = {
+            "AWB - Copy": "AWB - Copy",
+            "ORIGIN": "ORIGIN RT",
+            "Status_RT2": "Status RT",
+            "DEST_REV": "DEST RT 2",
+            "CEK_MANIFEST": "Cek Manifest RT",
+            "Return Date Ongoing": "Return Date",
+            "CODING": "CODING_RT",
+            "RECEIVED/REASON": "RECEIVED/REASON_RT",
+        }
+        rt_selected = rt.reindex(columns=rt_columns).rename(columns=rt_columns)
+        awb["CONNOTE_RETURN_RT"] = awb["CONNOTE_RETURN_RT"].astype("string")
+        rt_selected["AWB - Copy"] = rt_selected["AWB - Copy"].astype("string")
 
         awb = awb.merge(
-            rt,
+            rt_selected,
             left_on="CONNOTE_RETURN_RT",
             right_on="AWB - Copy",
-            how="left",
-            suffixes=("", "_RT")
+            how="left"
         )
 
-        awb.rename(columns={
-            "ORIGIN_RT": "ORIGIN RT",
-            "Status_RT2": "Status RT",
-            "CEK_MANIFEST": "Cek Manifest RT"
-        }, inplace=True)
-
-        awb["STATUS_POD_UPDATE"] = np.where(
-            awb["Status_RT"].notna(),
-            awb["Status_RT"],
-            awb["Status_Update"]
+        awb["Update Status by RT"] = np.where(
+            awb["Status RT"].notna(),
+            awb["Status RT"],
+            awb["STATUS_POD_UPDATE"]
         )
 
         awb = awb.merge(
             posisi[["Status", "Posisi after RT", "Posisi after RT2", "GROUPING_OTS"]],
-            left_on="STATUS_POD_UPDATE",
+            left_on="Update Status by RT",
             right_on="Status",
             how="left"
         )
 
         # Update Status by RT
-        awb["Update Status by RT"] = np.where(
-            awb["Status_RT"].notna(),
-            awb["Status_RT"],
-            awb["STATUS_POD_UPDATE"]
-        )
-
         # Posisi 3
         awb["Posisi 3"] = awb["Posisi after RT"]
 
@@ -229,9 +206,9 @@ class TemplateProcessor:
 
         # DEST RT (revisi CCC)
         awb["DEST RT"] = np.where(
-            awb["DEST_REV"] == "CCC",
+            awb["DEST RT 2"] == "CCC",
             "CGK10000",
-            awb["DEST_REV"]
+            awb["DEST RT 2"]
         )
 
         # Posisi Last Status

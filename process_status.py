@@ -199,107 +199,95 @@ class StatusProcessor:
     def apply_revisions(self, df: pd.DataFrame) -> pd.DataFrame:
         """Apply vectorized revision logic identical to process_status_fix."""
         df = df.copy()
-        df["DATE_RUNSHEET"] = pd.to_datetime(
-            df["DATE_RUNSHEET"], errors="coerce"
-        ).dt.date
+        date_runsheet = pd.to_datetime(df["DATE_RUNSHEET"], errors="coerce").dt.date
+        report_date = pd.to_datetime(df["TGL_TARIK_REPORT"], errors="coerce").dt.date
 
-        df["TGL_TARIK_REPORT"] = pd.to_datetime(
-            df["TGL_TARIK_REPORT"], errors="coerce"
-        ).dt.date
-
-        status = df["Status POD Update"].copy()
+        status = df["Status POD Update"].astype(object).copy()
 
         # REVISI CL1
-        status = np.where(
+        status = status.mask(
             (status == "Auto Closed Origin (CL1)") & (df["CEK_MANIFEST"] == "Inbound"),
             "Open POD",
-            status,
         )
-        status = np.where(
+        status = status.mask(
             (status == "Auto Closed Origin (CL1)") & (df["CEK_MANIFEST"] == "On Forward Destination"),
             "On Forward Destination",
-            status,
         )
 
         # REVISI INVALID
-        status = np.where(
+        status = status.mask(
             df["Status Receiving"] == "Invalid AWB",
             "Invalid AWB",
-            status,
         )
 
         # REVISI STATUS ORIGIN
-        status = np.where(
-            ((pd.isna(status)) | (status == "Auto Closed Origin (CL1)"))
-            & (df["AWB_CANCEL"] == "Y"),
+        origin_status = status.copy()
+        origin_revisable = origin_status.isna() | origin_status.eq("Auto Closed Origin (CL1)")
+        cancel_is_null = df["AWB_CANCEL"].isna()
+        status = origin_status.mask(
+            origin_revisable & (df["AWB_CANCEL"] == "Y"),
             "AWB Cancel",
-            status,
         )
-        status = np.where(
-            (pd.isna(status)) & (df["NEWCODING"] == "CL1"),
+        status = status.mask(
+            origin_revisable & cancel_is_null & (df["NEWCODING"] == "CL1"),
             "Auto Closed Origin (CL1)",
-            status,
         )
-        status = np.where(
-            (pd.isna(status))
+        status = status.mask(
+            origin_revisable
+            & cancel_is_null
             & (df["NEWCODING"] != "CL1")
             & (df["CEK_MANIFEST"] != "Inbound")
             & (df["Status Irregularity"] == "Tidak Lolos X-Ray"),
             "Problem X-Ray",
-            status,
         )
-        status = np.where(
-            (pd.isna(status))
+        status = status.mask(
+            origin_revisable
+            & cancel_is_null
             & (df["NEWCODING"] != "CL1")
-            & (df["CEK_MANIFEST"] != "Inbound"),
+            & (df["CEK_MANIFEST"] != "Inbound")
+            & (df["Status Irregularity"] != "Tidak Lolos X-Ray"),
             df["CEK_MANIFEST"],
-            status,
         )
 
         # REVISI OPEN POD
-        status = np.where(
-            (pd.isna(status)) & (df["DATE_RUNSHEET"].isna()),
+        open_status = status.copy()
+        status = open_status.mask(
+            open_status.isna() & date_runsheet.isna(),
             "Un Runsheet",
-            status,
         )
-        status = np.where(
-            (pd.isna(status))
+        status = status.mask(
+            open_status.isna()
             & df["RUNSHEET_NO"].notna()
-            & (df["DATE_RUNSHEET"] >= df["TGL_TARIK_REPORT"]),
+            & (date_runsheet >= report_date),
             "On Delivery",
-            status,
         )
-        status = np.where(
-            (pd.isna(status))
+        status = status.mask(
+            open_status.isna()
             & df["RUNSHEET_NO"].notna()
-            & (df["DATE_RUNSHEET"] < df["TGL_TARIK_REPORT"]),
+            & (date_runsheet < report_date),
             "Open POD",
-            status,
         )
 
         # REVISI UN RUNSHEET
-        status = np.where(
+        status = status.mask(
             (status == "Un Runsheet")
             & df["MANIFEST_TRANSIT_SUBAGEN_NO"].notna(),
             "On Forward to Last Destination City",
-            status,
         )
 
         # REVISI UNDEL
-        status = np.where(
+        status = status.mask(
             (status == "Undel")
-            & (df["DATE_RUNSHEET"] > df["TGL_TARIK_REPORT"]),
+            & (date_runsheet > report_date),
             "On Delivery",
-            status,
         )
 
         # REVISI HOLD WH
-        df["CONFIRM_SHIPMENT_UNDEL"] = df["CONFIRM_SHIPMENT_UNDEL"].astype(str)
-        status = np.where(
+        hold_confirmation = df["CONFIRM_SHIPMENT_UNDEL"].astype("string")
+        status = status.mask(
             (status == "Undel")
-            & df["CONFIRM_SHIPMENT_UNDEL"].str.contains("WH", na=False),
+            & hold_confirmation.str.contains("WH", na=False),
             "Hold WH Destination",
-            status,
         )
 
         # REVISI IRREG (FINAL)
@@ -312,12 +300,24 @@ class StatusProcessor:
             "Claim Damage",
             "RU Origin",
         ]
-        status = np.where(
+        status = status.mask(
             (df["Status Irregularity"].isin(["Damage", "Missing"]))
             & (df["CEK_MANIFEST"] != "Inbound")
-            & (~pd.Series(status).isin(exclude_status)),
+            & (~status.isin(exclude_status)),
             df["Status Irregularity"],
-            status,
+        )
+
+        # REVISI ON FORWARD DESTINATION
+        on_forward = status == "On Forward Destination"
+        status = status.mask(
+            on_forward
+            & df["INBOUND_MANIFEST"].isna()
+            & df["TRANSIT_MANIFEST_DATE"].notna(),
+            "On Forward Destination (Origin)",
+        )
+        status = status.mask(
+            on_forward & ~(df["INBOUND_MANIFEST"].isna() & df["TRANSIT_MANIFEST_DATE"].notna()),
+            "On Forward Destination (Uninbound)",
         )
 
         df["Status_Update"] = status

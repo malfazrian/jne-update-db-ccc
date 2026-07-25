@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 import pandas as pd
 import sys
 import subprocess
+import traceback
 from pathlib import Path
 from openpyxl import load_workbook
 
@@ -23,6 +24,40 @@ from get_open_file import (
 from logger import DualLogger
 from template_saver import TemplateSaver
 from config import load_app_config
+
+
+def run_with_logging(pipeline, log_path):
+    original_stdout = sys.stdout
+    original_stderr = sys.stderr
+    logger = DualLogger(log_path)
+    sys.stdout = logger
+    sys.stderr = logger
+
+    try:
+        result = pipeline()
+    except KeyboardInterrupt:
+        print(
+            f"=== Run status: INTERRUPTED at "
+            f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} ==="
+        )
+        raise
+    except BaseException:
+        traceback.print_exc()
+        print(
+            f"=== Run status: FAILED at "
+            f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} ==="
+        )
+        raise
+    else:
+        print(
+            f"=== Run status: COMPLETED at "
+            f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} ==="
+        )
+        return result
+    finally:
+        sys.stdout = original_stdout
+        sys.stderr = original_stderr
+        logger.close()
 
 
 # =========================
@@ -423,6 +458,7 @@ def main():
 
     base_dir = Path(__file__).resolve().parent
     temp_dir = base_dir / "temp"
+    tracker_dir = temp_dir / "tracker"
 
     chunk_size = cfg.chunk_size
 
@@ -452,18 +488,6 @@ def main():
     )
 
     files = get_recent_open_files(base_path=cfg.input_base_path, months=cfg.input_months)
-
-    # =========================
-    # LOGGING
-    # =========================
-
-    tracker_dir = temp_dir / "tracker"
-    ensure_folder(tracker_dir)
-
-    logger = DualLogger(tracker_dir / "log.txt")
-
-    sys.stdout = logger
-    sys.stderr = logger
 
     # =========================
     # STEP 1 : AWB
@@ -692,4 +716,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    app_dir = Path(__file__).resolve().parent
+    run_with_logging(main, app_dir / "temp" / "tracker" / "log.txt")

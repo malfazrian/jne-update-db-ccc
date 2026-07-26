@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pytest
 
 from process_template import TemplateProcessor
 
@@ -115,6 +116,41 @@ def test_merge_rt_uses_exact_key_and_empty_rt_still_falls_back():
     )
     assert empty_result.loc[0, "Update Status by RT"] == "Non RT"
     assert empty_result.loc[0, "GROUPING_OTS"] == "Closed"
+
+
+def test_merge_rt_does_not_match_null_or_empty_keys_and_preserves_order():
+    awb = pd.concat(
+        [merge_awb(pd.NA), merge_awb("RT1"), merge_awb(""), merge_awb("RT2")],
+        ignore_index=True,
+    )
+    awb["ROW_ID"] = ["null", "rt1", "empty", "rt2"]
+    rt = pd.DataFrame([
+        {"AWB - Copy": pd.NA, "Status_RT2": "wrong-null"},
+        {"AWB - Copy": "RT1", "Status_RT2": "RT Final"},
+        {"AWB - Copy": "RT1", "Status_RT2": "RT Final"},
+        {"AWB - Copy": "", "Status_RT2": "wrong-empty"},
+        {"AWB - Copy": "RT2", "Status_RT2": "RT Final"},
+    ])
+
+    result = processor().merge_rt(awb, rt, posisi_source(), last_status_zona())
+
+    assert result["ROW_ID"].tolist() == ["null", "rt1", "rt1", "empty", "rt2"]
+    assert result["Update Status by RT"].tolist() == [
+        "Non RT", "RT Final", "RT Final", "Non RT", "RT Final"
+    ]
+
+
+def test_merge_rt_rejects_projected_duplicate_explosion(monkeypatch):
+    awb = pd.concat([merge_awb("RT1")] * 3, ignore_index=True)
+    rt = pd.DataFrame([
+        {"AWB - Copy": "RT1", "Status_RT2": "RT Final"},
+        {"AWB - Copy": "RT1", "Status_RT2": "RT Final"},
+    ])
+    monkeypatch.setattr(TemplateProcessor, "MAX_RT_JOIN_ROWS", 5)
+    monkeypatch.setattr(TemplateProcessor, "MAX_RT_JOIN_MULTIPLIER", 0)
+
+    with pytest.raises(ValueError, match=r"projected.*6.*RT1"):
+        processor().merge_rt(awb, rt, posisi_source(), last_status_zona())
 
 
 def test_reorder_columns_applies_power_query_cleanup_without_synthesizing():

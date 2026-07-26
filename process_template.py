@@ -7,6 +7,9 @@ from template_saver import TemplateSaver
 from parse_dates import normalize_all_dates, try_parse_column
 
 class TemplateProcessor:
+    MAX_RT_JOIN_ROWS = 10_000_000
+    MAX_RT_JOIN_MULTIPLIER = 20
+
     def __init__(self, df_awb: pd.DataFrame, df_rt: pd.DataFrame, ref_file: str, output_file: Optional[str] = None, split_by_status: bool = False, split_by_periode: bool = False, output_format: str = 'excel', base_dir: Optional[str] = None):
         """
         Initialize with DataFrames and reference file.
@@ -178,12 +181,79 @@ class TemplateProcessor:
         awb["CONNOTE_RETURN_RT"] = awb["CONNOTE_RETURN_RT"].astype("string")
         rt_selected["AWB - Copy"] = rt_selected["AWB - Copy"].astype("string")
 
-        awb = awb.merge(
-            rt_selected,
+        left_valid_mask = (
+            awb["CONNOTE_RETURN_RT"].notna()
+            & awb["CONNOTE_RETURN_RT"].ne("")
+        )
+        right_valid_mask = (
+            rt_selected["AWB - Copy"].notna()
+            & rt_selected["AWB - Copy"].ne("")
+        )
+        excluded_left = int((~left_valid_mask).sum())
+        excluded_right = int((~right_valid_mask).sum())
+        if excluded_left or excluded_right:
+            print(
+                "RT merge excluded null/empty keys: "
+                f"AWB={excluded_left:,}, RT={excluded_right:,}"
+            )
+
+        awb["__rt_left_order"] = np.arange(len(awb), dtype=np.int64)
+        awb_valid = awb.loc[left_valid_mask]
+        awb_without_key = awb.loc[~left_valid_mask].copy()
+        rt_valid = rt_selected.loc[right_valid_mask]
+
+        left_counts = awb_valid["CONNOTE_RETURN_RT"].value_counts()
+        right_counts = rt_valid["AWB - Copy"].value_counts()
+        matched_counts = left_counts.to_frame("left").join(
+            right_counts.to_frame("right"), how="inner"
+        )
+        matched_counts["rows"] = matched_counts["left"] * matched_counts["right"]
+        matched_left_rows = int(
+            left_counts.reindex(matched_counts.index, fill_value=0).sum()
+        )
+        projected_rows = (
+            int(matched_counts["rows"].sum())
+            + (len(awb_valid) - matched_left_rows)
+            + len(awb_without_key)
+        )
+        join_limit = max(
+            self.MAX_RT_JOIN_ROWS,
+            self.MAX_RT_JOIN_MULTIPLIER * max(len(awb), 1),
+        )
+        if projected_rows > join_limit:
+            top_keys = matched_counts.nlargest(5, "rows")
+            details = ", ".join(
+                f"{key!s}={int(row.rows):,}"
+                for key, row in top_keys.iterrows()
+            )
+            raise ValueError(
+                "RT merge projected "
+                f"{projected_rows:,} output rows, exceeding limit "
+                f"{join_limit:,}. Top duplicate keys: {details or 'none'}"
+            )
+
+        awb_valid = awb_valid.merge(
+            rt_valid,
             left_on="CONNOTE_RETURN_RT",
             right_on="AWB - Copy",
-            how="left"
+            how="left",
+            sort=False,
         )
+        awb_without_key = awb_without_key.merge(
+            rt_valid.iloc[0:0],
+            left_on="CONNOTE_RETURN_RT",
+            right_on="AWB - Copy",
+            how="left",
+            sort=False,
+        )
+        awb = pd.concat(
+            [awb_valid, awb_without_key],
+            ignore_index=True,
+            sort=False,
+        )
+        awb.sort_values("__rt_left_order", kind="stable", inplace=True)
+        awb.drop(columns=["__rt_left_order"], inplace=True)
+        awb.reset_index(drop=True, inplace=True)
 
         awb["Update Status by RT"] = np.where(
             awb["Status RT"].notna(),

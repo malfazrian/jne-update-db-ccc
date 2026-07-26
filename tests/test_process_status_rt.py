@@ -8,6 +8,19 @@ def processor():
     return RTStatusProcessor("", "", "", "")
 
 
+def test_load_rt_files_skips_csv_without_required_awb_column(tmp_path, capsys):
+    (tmp_path / "valid.csv").write_text("AWB,ORIGIN\n'RT1,CGK\n", encoding="utf-8")
+    (tmp_path / "request_list.csv").write_text(
+        "CONNOTE_RETURN_RT\nRT1\n", encoding="utf-8"
+    )
+    subject = RTStatusProcessor(str(tmp_path), "", "", "")
+
+    result = subject.load_rt_files()
+
+    assert result["AWB"].tolist() == ["'RT1"]
+    assert "request_list.csv" in capsys.readouterr().out
+
+
 def test_initial_transform_masks_contacts_and_marks_missing_awb_delimiter():
     source = pd.DataFrame(
         {

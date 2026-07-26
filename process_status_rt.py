@@ -35,6 +35,15 @@ class RTStatusProcessor:
                 .str.strip()
             )
 
+            missing_columns = {"AWB"} - set(temp.columns)
+            if missing_columns:
+                missing_text = ", ".join(sorted(missing_columns))
+                print(
+                    f"Skipping invalid RT CSV '{os.path.basename(file)}': "
+                    f"missing required columns: {missing_text}"
+                )
+                continue
+
             df_list.append(temp)
 
         if not df_list:

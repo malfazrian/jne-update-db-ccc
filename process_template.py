@@ -202,18 +202,48 @@ class TemplateProcessor:
         awb_without_key = awb.loc[~left_valid_mask].copy()
         rt_valid = rt_selected.loc[right_valid_mask]
 
+        valid_right_keys = pd.Index(rt_valid["AWB - Copy"].unique())
+        matched_left_mask = awb_valid["CONNOTE_RETURN_RT"].isin(
+            valid_right_keys
+        )
+        matched_left_rows = int(matched_left_mask.sum())
+        unmatched_left_rows = len(awb_valid) - matched_left_rows
+        if len(awb_valid):
+            unmatched_samples = (
+                awb_valid.loc[
+                    ~matched_left_mask, "CONNOTE_RETURN_RT"
+                ]
+                .drop_duplicates()
+                .head(5)
+                .tolist()
+            )
+            sample_text = ", ".join(map(str, unmatched_samples))
+            print(
+                "RT exact coverage: "
+                f"keys={len(awb_valid):,}, "
+                f"matched={matched_left_rows:,}, "
+                f"unmatched={unmatched_left_rows:,}; "
+                f"unmatched sample={sample_text or 'none'}"
+            )
+            if matched_left_rows == 0:
+                raise ValueError(
+                    "RT merge has zero exact coverage for non-empty "
+                    "CONNOTE_RETURN_RT keys. Unmatched sample: "
+                    f"{sample_text or 'none'}"
+                )
+
         left_counts = awb_valid["CONNOTE_RETURN_RT"].value_counts()
         right_counts = rt_valid["AWB - Copy"].value_counts()
         matched_counts = left_counts.to_frame("left").join(
             right_counts.to_frame("right"), how="inner"
         )
         matched_counts["rows"] = matched_counts["left"] * matched_counts["right"]
-        matched_left_rows = int(
+        expanded_match_left_rows = int(
             left_counts.reindex(matched_counts.index, fill_value=0).sum()
         )
         projected_rows = (
             int(matched_counts["rows"].sum())
-            + (len(awb_valid) - matched_left_rows)
+            + (len(awb_valid) - expanded_match_left_rows)
             + len(awb_without_key)
         )
         join_limit = max(

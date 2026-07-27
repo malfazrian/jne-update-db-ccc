@@ -99,23 +99,55 @@ def test_merge_rt_uses_status_rt2_and_maps_selected_fields():
     assert "UNWANTED" not in result.columns
 
 
-def test_merge_rt_uses_exact_key_and_empty_rt_still_falls_back():
+def test_merge_rt_uses_exact_key_and_empty_left_key_still_falls_back():
     rt = pd.DataFrame([{
         "AWB - Copy": "RT1", "ORIGIN": "SUB10000", "Status_RT2": "RT Final",
         "DEST_REV": "CCC", "CEK_MANIFEST": "Inbound", "Return Date Ongoing": pd.NaT,
         "CODING": "R01", "RECEIVED/REASON": "Done",
     }])
-    exact_result = processor().merge_rt(
-        merge_awb(" RT1 "), rt, posisi_source(), last_status_zona()
+    exact_awb = pd.concat(
+        [merge_awb(" RT1 "), merge_awb("RT1")], ignore_index=True
     )
-    assert exact_result.loc[0, "Update Status by RT"] == "Non RT"
+    exact_result = processor().merge_rt(
+        exact_awb, rt, posisi_source(), last_status_zona()
+    )
+    assert exact_result["Update Status by RT"].tolist() == ["Non RT", "RT Final"]
 
     empty_rt = rt.iloc[0:0]
     empty_result = processor().merge_rt(
-        merge_awb(), empty_rt, posisi_source(), last_status_zona()
+        merge_awb(pd.NA), empty_rt, posisi_source(), last_status_zona()
     )
     assert empty_result.loc[0, "Update Status by RT"] == "Non RT"
     assert empty_result.loc[0, "GROUPING_OTS"] == "Closed"
+
+
+def test_merge_rt_rejects_zero_coverage_for_nonempty_rt_keys():
+    rt = pd.DataFrame([
+        {"AWB - Copy": "OTHER", "Status_RT2": "RT Final"}
+    ])
+
+    with pytest.raises(ValueError, match=r"zero exact coverage.*RT1"):
+        processor().merge_rt(
+            merge_awb("RT1"), rt, posisi_source(), last_status_zona()
+        )
+
+
+def test_merge_rt_allows_partial_exact_coverage(capsys):
+    awb = pd.concat(
+        [merge_awb("RT1"), merge_awb("MISSING")], ignore_index=True
+    )
+    rt = pd.DataFrame([
+        {"AWB - Copy": "RT1", "Status_RT2": "RT Final"}
+    ])
+
+    result = processor().merge_rt(
+        awb, rt, posisi_source(), last_status_zona()
+    )
+
+    assert result["Update Status by RT"].tolist() == ["RT Final", "Non RT"]
+    output = capsys.readouterr().out
+    assert "matched=1" in output
+    assert "unmatched=1" in output
 
 
 def test_merge_rt_does_not_match_null_or_empty_keys_and_preserves_order():

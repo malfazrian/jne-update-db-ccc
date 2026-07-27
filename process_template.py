@@ -382,11 +382,9 @@ class TemplateProcessor:
         awb.loc[mask_damage, "RESPONCIBILITY"] = "Origin"
 
         # DEST RT (revisi CCC)
-        awb["DEST RT"] = np.where(
-            awb["DEST RT 2"] == "CCC",
-            "CGK10000",
-            awb["DEST RT 2"]
-        )
+        awb["DEST RT"] = awb["DEST RT 2"].astype("object")
+        mask_dest_rt_ccc = awb["DEST RT 2"].eq("CCC").fillna(False)
+        awb.loc[mask_dest_rt_ccc, "DEST RT"] = "CGK10000"
 
         # Posisi Last Status
         awb["Posisi Last Status"] = awb["Posisi after RT2"]

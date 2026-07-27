@@ -145,6 +145,7 @@ def test_merge_rt_uses_non_rt_fallback_when_rt_dataset_is_empty(capsys):
     assert len(result) == 1
     assert result.loc[0, "Update Status by RT"] == "Non RT"
     assert pd.isna(result.loc[0, "ORIGIN RT"])
+    assert pd.isna(result.loc[0, "DEST RT"])
     assert pd.isna(result.loc[0, "CODING_RT"])
     assert "RT dataset has no valid keys" in capsys.readouterr().out
 

@@ -312,6 +312,46 @@ def test_process_applies_numeric_contract_before_output(monkeypatch):
     assert str(saved["frame"]["WEIGHT"].dtype) == "Float64"
 
 
+def test_process_treats_none_rt_input_as_empty_dataframe(monkeypatch):
+    subject = TemplateProcessor(
+        pd.DataFrame({"QTY": ["1"]}),
+        None,
+        "unused.xlsx",
+    )
+    monkeypatch.setattr(
+        subject,
+        "load_references",
+        lambda: tuple(pd.DataFrame() for _ in range(6)),
+    )
+    for method_name in (
+        "process_awb",
+        "revise_status_pod_non_rt",
+        "add_final_columns",
+        "add_aging_carrer",
+        "reorder_columns",
+        "_convert_date_columns",
+    ):
+        monkeypatch.setattr(
+            subject,
+            method_name,
+            lambda frame, *args: frame,
+        )
+
+    captured = {}
+
+    def capture_rt(frame, rt, *args):
+        captured["rt"] = rt.copy()
+        return frame
+
+    monkeypatch.setattr(subject, "merge_rt", capture_rt)
+    monkeypatch.setattr(subject, "_save_output", lambda frame: None)
+
+    result = subject.process()
+
+    assert captured["rt"].empty
+    assert result.loc[0, "QTY"] == 1
+
+
 def recorded_power_query_columns():
     query = (
         Path(__file__).parents[1]

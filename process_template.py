@@ -28,13 +28,13 @@ class TemplateProcessor:
         "STATUS_LONGITUDE",
     )
 
-    def __init__(self, df_awb: pd.DataFrame, df_rt: pd.DataFrame, ref_file: str, output_file: Optional[str] = None, split_by_status: bool = False, split_by_periode: bool = False, output_format: str = 'excel', base_dir: Optional[str] = None):
+    def __init__(self, df_awb: pd.DataFrame, df_rt: Optional[pd.DataFrame], ref_file: str, output_file: Optional[str] = None, split_by_status: bool = False, split_by_periode: bool = False, output_format: str = 'excel', base_dir: Optional[str] = None):
         """
         Initialize with DataFrames and reference file.
         output_format: 'excel' or 'csv' - csv is faster for splitting operations
         """
         self.df_awb = df_awb
-        self.df_rt = df_rt
+        self.df_rt = pd.DataFrame() if df_rt is None else df_rt
         self.ref_file = ref_file
         self.output_file = output_file
         self.split_by_status = split_by_status

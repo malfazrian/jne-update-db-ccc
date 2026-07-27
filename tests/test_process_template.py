@@ -1,6 +1,8 @@
 import numpy as np
 import pandas as pd
 import pytest
+import re
+from pathlib import Path
 
 from process_template import TemplateProcessor
 
@@ -185,20 +187,53 @@ def test_merge_rt_rejects_projected_duplicate_explosion(monkeypatch):
         processor().merge_rt(awb, rt, posisi_source(), last_status_zona())
 
 
-def test_reorder_columns_applies_power_query_cleanup_without_synthesizing():
+def test_add_final_columns_normalizes_date_to_midnight():
     source = pd.DataFrame({
-        "EXTRA": [1, 2],
-        "AWB": ["A", "A"],
-        "STATUS_POD_UPDATE": ["temporary", "temporary"],
-        "Update Status by RT": ["RT Final", "Non RT"],
-        "Posisi 3": ["Origin", "Origin"],
-        "RESPONCIBILITY": ["Destination", "Origin"],
-        "Status RT": ["RT Final", np.nan],
-        "GROUPING_OTS": ["Open", "Closed"],
+        "GROUPING_OTS": ["Closed"],
+        "BIG_GROUPING_CUST": ["OTHER"],
+        "Update Status by RT": ["Success"],
+        "CODING": ["P01"],
+        "TGL_ENTRY": ["2026-06-02 15:31:00"],
     })
+
+    result = processor().add_final_columns(source)
+
+    assert result.loc[0, "DATE"] == pd.Timestamp("2026-06-02")
+    assert result.loc[0, "PERIODE_OTS"] == "01-03"
+    assert result.loc[0, "CLOSING_OTS"] == 26
+
+
+def recorded_power_query_columns():
+    query = (
+        Path(__file__).parents[1]
+        / "data" / "pq_codes" / "process_template" / "main.txt"
+    ).read_text(encoding="utf-8")
+    reorder_line = next(
+        line for line in query.splitlines()
+        if 'Table.ReorderColumns' in line
+    )
+    return re.findall(r'"([^"]+)"', reorder_line)[1:]
+
+
+def test_reorder_columns_enforces_exact_power_query_schema():
+    wanted = recorded_power_query_columns()
+    source = pd.DataFrame([{column: pd.NA for column in wanted}])
+    source["Update Status by RT"] = "Success"
+    source["STATUS_POD_UPDATE"] = "temporary"
+    source["LAST_OFFICE_DATE"] = "extra"
+    source["SOURCE_FILE"] = "extra"
 
     result = processor().reorder_columns(source)
 
-    assert result.columns.tolist() == ["AWB", "RESPONCIBILITY", "STATUS_POD_UPDATE", "EXTRA"]
-    assert result["STATUS_POD_UPDATE"].tolist() == ["RT Final", "Non RT"]
-    assert result["AWB"].tolist() == ["A", "A"]
+    assert len(wanted) == 217
+    assert result.columns.tolist() == wanted
+    assert result.loc[0, "STATUS_POD_UPDATE"] == "Success"
+
+
+def test_reorder_columns_rejects_missing_required_power_query_column():
+    wanted = recorded_power_query_columns()
+    source = pd.DataFrame([{column: pd.NA for column in wanted if column != "AWB"}])
+    source["Update Status by RT"] = "Success"
+
+    with pytest.raises(ValueError, match=r"missing required.*AWB"):
+        processor().reorder_columns(source)

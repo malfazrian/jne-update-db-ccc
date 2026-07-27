@@ -435,6 +435,7 @@ class TemplateProcessor:
         # ======================
 
         awb["DATE"], _ = try_parse_column(awb["TGL_ENTRY"], "DATE")
+        awb["DATE"] = awb["DATE"].dt.normalize()
         day = awb["DATE"].dt.day
 
         # ======================
@@ -610,9 +611,16 @@ class TemplateProcessor:
             if col.strip() != ""
         ]
 
-        preferred = [column for column in wanted_columns if column in awb.columns]
-        remaining = [column for column in awb.columns if column not in preferred]
-        return awb.loc[:, preferred + remaining]
+        missing_columns = [
+            column for column in wanted_columns
+            if column not in awb.columns
+        ]
+        if missing_columns:
+            raise ValueError(
+                "Template output is missing required Power Query columns: "
+                + ", ".join(missing_columns)
+            )
+        return awb.loc[:, wanted_columns]
 
     def _convert_date_columns(self, df: pd.DataFrame) -> pd.DataFrame:
         """Convert columns that look like dates to ``datetime64``.

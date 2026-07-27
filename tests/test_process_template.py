@@ -135,6 +135,20 @@ def test_merge_rt_rejects_zero_coverage_for_nonempty_rt_keys():
         )
 
 
+def test_merge_rt_uses_non_rt_fallback_when_rt_dataset_is_empty(capsys):
+    empty_rt = pd.DataFrame(columns=["AWB - Copy", "Status_RT2"])
+
+    result = processor().merge_rt(
+        merge_awb("RT1"), empty_rt, posisi_source(), last_status_zona()
+    )
+
+    assert len(result) == 1
+    assert result.loc[0, "Update Status by RT"] == "Non RT"
+    assert pd.isna(result.loc[0, "ORIGIN RT"])
+    assert pd.isna(result.loc[0, "CODING_RT"])
+    assert "RT dataset has no valid keys" in capsys.readouterr().out
+
+
 def test_merge_rt_allows_partial_exact_coverage(capsys):
     awb = pd.concat(
         [merge_awb("RT1"), merge_awb("MISSING")], ignore_index=True

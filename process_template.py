@@ -272,7 +272,12 @@ class TemplateProcessor:
         )
         matched_left_rows = int(matched_left_mask.sum())
         unmatched_left_rows = len(awb_valid) - matched_left_rows
-        if len(awb_valid):
+        if rt_valid.empty:
+            print(
+                "RT dataset has no valid keys; using non-RT fallback "
+                f"for {len(awb):,} AWB rows"
+            )
+        elif len(awb_valid):
             unmatched_samples = (
                 awb_valid.loc[
                     ~matched_left_mask, "CONNOTE_RETURN_RT"

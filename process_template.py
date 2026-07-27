@@ -64,6 +64,23 @@ class TemplateProcessor:
                 .replace("", pd.NA)
             )
             numeric = pd.to_numeric(normalized, errors="coerce")
+            invalid_mask = normalized.notna() & numeric.isna()
+            if column in self.POWER_QUERY_INTEGER_COLUMNS:
+                invalid_mask |= numeric.notna() & numeric.mod(1).ne(0)
+
+            if invalid_mask.any():
+                invalid_samples = (
+                    result.loc[invalid_mask, column]
+                    .astype("string")
+                    .drop_duplicates()
+                    .head(5)
+                    .tolist()
+                )
+                raise ValueError(
+                    f"Power Query numeric column {column} has invalid "
+                    f"values: {', '.join(invalid_samples)}"
+                )
+
             if column in self.POWER_QUERY_INTEGER_COLUMNS:
                 result[column] = numeric.astype("Int64")
             else:

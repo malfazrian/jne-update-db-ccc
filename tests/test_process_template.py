@@ -244,6 +244,20 @@ def test_excel_writer_writes_converted_numeric_values_as_numeric_cells(tmp_path)
     workbook.close()
 
 
+def test_convert_power_query_numeric_columns_rejects_nonnumeric_value():
+    with pytest.raises(ValueError, match=r"QTY.*not-a-number"):
+        processor().convert_power_query_numeric_columns(
+            pd.DataFrame({"QTY": ["not-a-number"]})
+        )
+
+
+def test_convert_power_query_numeric_columns_rejects_fractional_integer():
+    with pytest.raises(ValueError, match=r"QTY.*1.5"):
+        processor().convert_power_query_numeric_columns(
+            pd.DataFrame({"QTY": ["1.5"]})
+        )
+
+
 def recorded_power_query_columns():
     query = (
         Path(__file__).parents[1]

@@ -3,6 +3,7 @@ import pandas as pd
 import pytest
 import re
 from pathlib import Path
+from openpyxl import load_workbook
 
 from process_template import TemplateProcessor
 
@@ -201,6 +202,46 @@ def test_add_final_columns_normalizes_date_to_midnight():
     assert result.loc[0, "DATE"] == pd.Timestamp("2026-06-02")
     assert result.loc[0, "PERIODE_OTS"] == "01-03"
     assert result.loc[0, "CLOSING_OTS"] == 26
+
+
+def test_convert_power_query_numeric_columns_parses_excel_text_guards():
+    source = pd.DataFrame({
+        "QTY": ["'1.0", " 2 ", "", pd.NA],
+        "GOODS_VALUE": ["'227900.0", "100", None, None],
+        "CLOSING_OTS": ["6.0", 3, None, None],
+        "WEIGHT": ["'0.5", "1.0", "", pd.NA],
+        "STATUS_LATITUDE": ["-6.2", None, None, None],
+        "STATUS_LONGITUDE": ["106.8", None, None, None],
+    })
+
+    result = processor().convert_power_query_numeric_columns(source)
+
+    assert result["QTY"].tolist()[:2] == [1, 2]
+    assert result["GOODS_VALUE"].tolist()[:2] == [227900, 100]
+    assert result["CLOSING_OTS"].tolist()[:2] == [6, 3]
+    assert result["WEIGHT"].tolist()[:2] == [0.5, 1.0]
+    assert str(result["QTY"].dtype) == "Int64"
+    assert str(result["WEIGHT"].dtype) == "Float64"
+    assert result["QTY"].iloc[2:].isna().all()
+
+
+def test_excel_writer_writes_converted_numeric_values_as_numeric_cells(tmp_path):
+    subject = processor()
+    typed = subject.convert_power_query_numeric_columns(pd.DataFrame({
+        "QTY": ["'1.0"],
+        "WEIGHT": ["0.5"],
+    }))
+    path = tmp_path / "numeric.xlsx"
+
+    subject._save_dataframe(typed, str(path))
+
+    workbook = load_workbook(path, read_only=True, data_only=True)
+    row = list(workbook.active.iter_rows(min_row=2, max_row=2))[0]
+    assert row[0].data_type == "n"
+    assert row[0].value == 1
+    assert row[1].data_type == "n"
+    assert row[1].value == 0.5
+    workbook.close()
 
 
 def recorded_power_query_columns():

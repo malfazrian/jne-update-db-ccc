@@ -9,6 +9,24 @@ from parse_dates import normalize_all_dates, try_parse_column
 class TemplateProcessor:
     MAX_RT_JOIN_ROWS = 10_000_000
     MAX_RT_JOIN_MULTIPLIER = 20
+    POWER_QUERY_INTEGER_COLUMNS = (
+        "QTY",
+        "GOODS_VALUE",
+        "INSURANCE_VALUE(+)",
+        "AMOUNT",
+        "AGING",
+        "ETD",
+        "SLA",
+        "BILNOTE_AMOUNT",
+        "AGING_ONGOING",
+        "CORRECT_AMOUNT",
+        "CLOSING_OTS",
+    )
+    POWER_QUERY_NUMBER_COLUMNS = (
+        "WEIGHT",
+        "STATUS_LATITUDE",
+        "STATUS_LONGITUDE",
+    )
 
     def __init__(self, df_awb: pd.DataFrame, df_rt: pd.DataFrame, ref_file: str, output_file: Optional[str] = None, split_by_status: bool = False, split_by_periode: bool = False, output_format: str = 'excel', base_dir: Optional[str] = None):
         """
@@ -23,6 +41,35 @@ class TemplateProcessor:
         self.split_by_periode = split_by_periode
         self.output_format = output_format.lower()
         self.base_dir = base_dir
+
+    def convert_power_query_numeric_columns(
+        self, df: pd.DataFrame
+    ) -> pd.DataFrame:
+        """Apply the Power Query numeric type contract."""
+        result = df.copy()
+
+        for column in (
+            self.POWER_QUERY_INTEGER_COLUMNS
+            + self.POWER_QUERY_NUMBER_COLUMNS
+        ):
+            if column not in result.columns:
+                continue
+
+            normalized = (
+                result[column]
+                .astype("string")
+                .str.strip()
+                .str.lstrip("'")
+                .str.strip()
+                .replace("", pd.NA)
+            )
+            numeric = pd.to_numeric(normalized, errors="coerce")
+            if column in self.POWER_QUERY_INTEGER_COLUMNS:
+                result[column] = numeric.astype("Int64")
+            else:
+                result[column] = numeric.astype("Float64")
+
+        return result
 
     def load_references(self) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
         """Load reference Excel sheets."""

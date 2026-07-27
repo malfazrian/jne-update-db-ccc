@@ -21,7 +21,7 @@ def test_load_rt_files_skips_csv_without_required_awb_column(tmp_path, capsys):
     assert "request_list.csv" in capsys.readouterr().out
 
 
-def test_initial_transform_masks_contacts_and_marks_missing_awb_delimiter():
+def test_initial_transform_masks_contacts_and_keeps_plain_awb_key():
     source = pd.DataFrame(
         {
             "AWB": ["prefix'123", "123"],
@@ -33,9 +33,24 @@ def test_initial_transform_masks_contacts_and_marks_missing_awb_delimiter():
     result = processor().initial_transforms(source)
 
     assert result.loc[0, "AWB - Copy"] == "123"
-    assert pd.isna(result.loc[1, "AWB - Copy"])
+    assert result.loc[1, "AWB - Copy"] == "123"
     assert result["CONTACT"].tolist() == ["*****", "*****"]
     assert result["NOTELP"].tolist() == ["*****", "*****"]
+
+
+def test_initial_transform_builds_canonical_rt_key_from_delimited_and_plain_awb():
+    source = pd.DataFrame(
+        {
+            "AWB": ["prefix'RT1", "'RT2", " RT3 ", pd.NA, ""],
+            "CONTACT": ["1"] * 5,
+            "NOTELP": ["2"] * 5,
+        }
+    )
+
+    result = processor().initial_transforms(source)
+
+    assert result["AWB - Copy"].iloc[:3].tolist() == ["RT1", "RT2", "RT3"]
+    assert result["AWB - Copy"].iloc[3:].isna().all()
 
 
 def test_irregularity_lookup_does_not_trim_join_keys():

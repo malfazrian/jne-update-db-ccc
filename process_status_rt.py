@@ -71,9 +71,14 @@ class RTStatusProcessor:
         """Perform initial transformations."""
         df = df.copy()
         df = df.replace("", np.nan)
-        awb = df["AWB"].astype("string")
+        awb = df["AWB"].astype("string").str.strip()
         has_delimiter = awb.str.contains("'", regex=False, na=False)
-        df["AWB - Copy"] = awb.str.split("'", n=1).str[1].where(has_delimiter)
+        delimited_key = awb.str.split("'", n=1).str[1]
+        df["AWB - Copy"] = (
+            delimited_key.where(has_delimiter, awb)
+            .str.strip()
+            .replace("", pd.NA)
+        )
         df['CONTACT'] = '*****'
         df['NOTELP'] = '*****'
         return df

@@ -258,6 +258,46 @@ def test_convert_power_query_numeric_columns_rejects_fractional_integer():
         )
 
 
+def test_process_applies_numeric_contract_before_output(monkeypatch):
+    subject = TemplateProcessor(
+        pd.DataFrame({"QTY": ["'1.0"], "WEIGHT": ["0.5"]}),
+        pd.DataFrame(),
+        "unused.xlsx",
+    )
+    empty_references = tuple(pd.DataFrame() for _ in range(6))
+    monkeypatch.setattr(
+        subject, "load_references", lambda: empty_references
+    )
+    for method_name in (
+        "process_awb",
+        "revise_status_pod_non_rt",
+        "merge_rt",
+        "add_final_columns",
+        "add_aging_carrer",
+        "reorder_columns",
+        "_convert_date_columns",
+    ):
+        monkeypatch.setattr(
+            subject,
+            method_name,
+            lambda frame, *args: frame,
+        )
+
+    saved = {}
+    monkeypatch.setattr(
+        subject,
+        "_save_output",
+        lambda frame: saved.setdefault("frame", frame.copy()),
+    )
+
+    result = subject.process()
+
+    assert result.loc[0, "QTY"] == 1
+    assert result.loc[0, "WEIGHT"] == 0.5
+    assert str(result["QTY"].dtype) == "Int64"
+    assert str(saved["frame"]["WEIGHT"].dtype) == "Float64"
+
+
 def recorded_power_query_columns():
     query = (
         Path(__file__).parents[1]

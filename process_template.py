@@ -811,6 +811,7 @@ class TemplateProcessor:
 
         # Convert any date-like columns to datetime so Excel will recognize them
         awb = self._convert_date_columns(awb)
+        awb = self.convert_power_query_numeric_columns(awb)
 
         # Handle output splitting
         self._save_output(awb)

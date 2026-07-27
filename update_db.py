@@ -448,6 +448,11 @@ def merge_open_monthly_files(base_path, months=3):
 # MAIN
 # =========================
 
+def new_processed_rt_frame():
+    """Return the empty RT result used when RT query steps are skipped."""
+    return pd.DataFrame()
+
+
 def main():
     cfg = load_app_config()
 
@@ -535,7 +540,7 @@ def main():
     # STEP 2 - 5 : OPTIONAL
     # =========================
 
-    processed_rt_df = None
+    processed_rt_df = new_processed_rt_frame()
     fw_numbers = set()
     rt_fw_numbers = set()
 

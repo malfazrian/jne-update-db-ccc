@@ -266,11 +266,19 @@ def test_convert_power_query_numeric_columns_rejects_nonnumeric_value():
         )
 
 
-def test_convert_power_query_numeric_columns_rejects_fractional_integer():
-    with pytest.raises(ValueError, match=r"QTY.*1.5"):
-        processor().convert_power_query_numeric_columns(
-            pd.DataFrame({"QTY": ["1.5"]})
-        )
+def test_convert_power_query_integer_columns_round_half_to_even():
+    source = pd.DataFrame({
+        "BILNOTE_AMOUNT": ["145795.7", "2.5", "3.5", "-1.5", pd.NA],
+        "WEIGHT": ["1.75", "2.5", "3.5", "-1.5", pd.NA],
+    })
+
+    result = processor().convert_power_query_numeric_columns(source)
+
+    assert result["BILNOTE_AMOUNT"].tolist()[:4] == [145796, 2, 4, -2]
+    assert result["BILNOTE_AMOUNT"].isna().iloc[4]
+    assert result["WEIGHT"].tolist()[:4] == [1.75, 2.5, 3.5, -1.5]
+    assert str(result["BILNOTE_AMOUNT"].dtype) == "Int64"
+    assert str(result["WEIGHT"].dtype) == "Float64"
 
 
 def test_process_applies_numeric_contract_before_output(monkeypatch):

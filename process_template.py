@@ -65,8 +65,6 @@ class TemplateProcessor:
             )
             numeric = pd.to_numeric(normalized, errors="coerce")
             invalid_mask = normalized.notna() & numeric.isna()
-            if column in self.POWER_QUERY_INTEGER_COLUMNS:
-                invalid_mask |= numeric.notna() & numeric.mod(1).ne(0)
 
             if invalid_mask.any():
                 invalid_samples = (
@@ -82,7 +80,7 @@ class TemplateProcessor:
                 )
 
             if column in self.POWER_QUERY_INTEGER_COLUMNS:
-                result[column] = numeric.astype("Int64")
+                result[column] = numeric.round().astype("Int64")
             else:
                 result[column] = numeric.astype("Float64")
 

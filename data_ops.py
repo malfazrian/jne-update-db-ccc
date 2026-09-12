@@ -1,4 +1,5 @@
 import pandas as pd
+from template_saver import save_excel_without_formulas
 import numpy as np
 import os
 import warnings
@@ -560,7 +561,9 @@ def process_awb_status(
     df = df[final_columns_order]
 
     # 11. Simpan ke Excel
-    df.to_excel(output_excel_path, index=False)
+    # Lewat helper: nilai teks berawalan '=' tidak boleh jadi rumus,
+    # karena Excel akan menolak membuka file tanpa recovery.
+    save_excel_without_formulas(df, output_excel_path)
     print(f"Proses selesai. Data telah diproses dan disimpan di: {output_excel_path}")
 
     return output_excel_path

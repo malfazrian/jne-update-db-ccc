@@ -36,14 +36,50 @@ def start_driver(download_dir: str, headless: bool | None = None):
 
     return webdriver.Chrome(options=options)
 
-def login_to_apex(driver, url, username, password):
+class LoginError(Exception):
+    """Login ke APEX ditolak — kredensial salah ATAU host sedang bermasalah.
+
+    Beberapa host kadang membalas 'Invalid Login Credentials' walau user dan
+    password benar. Tanpa dideteksi, bot lanjut bekerja di halaman login dan
+    membuang timeout 5 menit per file sebelum menyerah.
+    """
+
+
+def login_to_apex(driver, url, username, password, timeout=30):
     driver.get(url)
     time.sleep(2)
-    print("Login ke sistem...")
-    driver.find_element(By.NAME, "p_t01").clear()
-    driver.find_element(By.NAME, "p_t01").send_keys(username)
-    driver.find_element(By.NAME, "p_t02").send_keys(password + Keys.RETURN)
-    time.sleep(2)
+
+    # Sesi masih hidup: form upload langsung muncul, tidak perlu login lagi.
+    # URL APEX memuat session id yang sudah kedaluwarsa, jadi membuka ulang
+    # URL yang sama bisa mendarat di halaman login ATAU di form upload.
+    if driver.find_elements(By.ID, "P45_BLOB_CONTENT"):
+        return
+
+    if driver.find_elements(By.NAME, "p_t01"):
+        print("Login ke sistem...")
+        driver.find_element(By.NAME, "p_t01").clear()
+        driver.find_element(By.NAME, "p_t01").send_keys(username)
+        driver.find_element(By.NAME, "p_t02").send_keys(password + Keys.RETURN)
+        time.sleep(2)
+
+    # Verifikasi: form upload muncul = login sukses.
+    try:
+        WebDriverWait(driver, timeout).until(
+            EC.presence_of_element_located((By.ID, "P45_BLOB_CONTENT"))
+        )
+        return
+    except TimeoutException:
+        pass
+
+    notif = ""
+    for element in driver.find_elements(By.ID, "notification-message"):
+        notif = element.text.strip()
+        break
+
+    if driver.find_elements(By.NAME, "p_t01"):
+        raise LoginError(notif or "masih di halaman login setelah submit")
+
+    raise LoginError(notif or "halaman upload tidak muncul setelah login")
 
 def upload_file(driver, file_path: str, file_name: str, timeout: int = 5*60):
     full_file_path = Path(file_path).joinpath(file_name).resolve()
@@ -75,53 +111,97 @@ def upload_file(driver, file_path: str, file_name: str, timeout: int = 5*60):
     except Exception as e:
         print(f"Gagal upload {file_name}: {e}")
 
-def upload_all_csv_in_folder(driver, full_file_path: Path, timeout=5*60, max_retry=5) -> bool:
-    print(f"Mengunggah file: {full_file_path.name}")
+# Status hasil upload
+UPLOAD_OK = "OK"        # server menerima file
+UPLOAD_QUOTA = "QUOTA"  # antrian report penuh (ORA-20900) -> tunggu, jangan hitung gagal
+UPLOAD_FAIL = "FAIL"    # error nyata (browser/koneksi/server)
+
+# Pesan yang menandakan throttle kuota, bukan server bermasalah
+QUOTA_MARKERS = ("ORA-20900", "sudah maksimum", "coba sesaat lagi")
+
+
+def is_quota_message(message: str) -> bool:
+    """True kalau pesan error dari APEX adalah limit penarikan report (throttle)."""
+    text = (message or "").lower()
+    return any(marker.lower() in text for marker in QUOTA_MARKERS)
+
+
+def upload_csv_file(driver, full_file_path: Path, timeout=5*60, max_retry=5,
+                    logger=None, form_timeout=60):
+    """Upload satu CSV ke APEX.
+
+    Mengembalikan tuple ``(status, message)`` dengan status berupa
+    ``UPLOAD_OK`` / ``UPLOAD_QUOTA`` / ``UPLOAD_FAIL``.  Pemisahan QUOTA dari
+    FAIL penting: kuota penuh hanya perlu ditunggu, sedangkan FAIL baru boleh
+    dihitung sebagai indikasi server bermasalah.
+    """
+    log = logger or print
+    log(f"Mengunggah file: {full_file_path.name}")
 
     if not full_file_path.is_file():
         raise FileNotFoundError(f"File tidak ditemukan: {full_file_path}")
 
     wait = WebDriverWait(driver, timeout)
+    form_wait = WebDriverWait(driver, form_timeout)
 
     for attempt in range(max_retry):
         try:
-            # Upload file
-            upload_input = wait.until(
-                EC.presence_of_element_located((By.ID, "P45_BLOB_CONTENT"))
-            )
+            # Cari form upload. Timeout-nya pendek dan terpisah dari timeout
+            # konfirmasi: kalau form tidak ada, artinya kita bukan di halaman
+            # upload (mis. terlempar ke login) — menunggu lama tidak menolong.
+            try:
+                upload_input = form_wait.until(
+                    EC.presence_of_element_located((By.ID, "P45_BLOB_CONTENT"))
+                )
+            except TimeoutException:
+                log("Form upload tidak ditemukan — kemungkinan sesi habis / bukan halaman upload.")
+                return UPLOAD_FAIL, "Form upload tidak ditemukan"
+
             upload_input.send_keys(str(full_file_path))
-            print("File dikirim ke input.")
+            log("File dikirim ke input.")
 
             # Klik Submit
             driver.find_element(By.ID, "B49858870221701936").click()
 
             # Tunggu hasil status upload
-            print("Menunggu konfirmasi upload...")
+            log("Menunggu konfirmasi upload...")
             time.sleep(2)  # Tunggu sebentar sebelum cek
             wait.until(lambda d: d.find_element(By.ID, "messages"))
 
             # Cek status sukses
             if len(driver.find_elements(By.ID, "success-message")) > 0:
-                print("Upload berhasil.")
-                return True
+                log("Upload berhasil.")
+                return UPLOAD_OK, ""
 
             # Cek status gagal
             elif len(driver.find_elements(By.ID, "notification-message")) > 0:
                 notif = driver.find_element(By.ID, "notification-message").text
-                print(f"Upload gagal: {notif}")
-                return False
 
-            print("Tidak ditemukan indikator berhasil/gagal.")
-            return False
+                if is_quota_message(notif):
+                    log(f"Kuota penarikan report penuh: {notif}")
+                    return UPLOAD_QUOTA, notif
+
+                log(f"Upload gagal: {notif}")
+                return UPLOAD_FAIL, notif
+
+            log("Tidak ditemukan indikator berhasil/gagal.")
+            return UPLOAD_FAIL, "Tidak ada indikator berhasil/gagal"
 
         except StaleElementReferenceException:
             time.sleep(2)
         except Exception as e:
-            print(f"Gagal upload file: {e}")
-            return False
+            log(f"Gagal upload file: {e}")
+            return UPLOAD_FAIL, str(e)
 
-    print("Gagal upload setelah beberapa percobaan.")
-    return False
+    log("Gagal upload setelah beberapa percobaan.")
+    return UPLOAD_FAIL, "Habis percobaan"
+
+
+def upload_all_csv_in_folder(driver, full_file_path: Path, timeout=5*60, max_retry=5, logger=None) -> bool:
+    """Wrapper bool untuk pemanggil lama."""
+    status, _ = upload_csv_file(driver, full_file_path, timeout=timeout,
+                                max_retry=max_retry, logger=logger)
+    return status == UPLOAD_OK
 
 def klik_report_status_awb(driver, timeout=10, max_retry=5):
     for attempt in range(max_retry):
@@ -139,13 +219,75 @@ def klik_report_status_awb(driver, timeout=10, max_retry=5):
             raise
     raise Exception("Gagal klik 'Report Status AWB' setelah beberapa percobaan.")
 
+class StaleReportError(Exception):
+    """Report sudah lama dibuat tapi tidak kunjung selesai di sisi server.
+
+    Kolom 'Created Date' di tabel APEX menunjukkan kapan report DIMINTA, bukan
+    kapan bot mulai menunggu.  Tanpa dibaca, report yang macet sejak beberapa
+    jam lalu tetap ditunggu satu deadline penuh lagi oleh bot.
+    """
+
+
+_MONTHS = {
+    "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
+    "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
+    # APEX kadang memakai locale Indonesia
+    "MEI": 5, "AGU": 8, "AGS": 8, "OKT": 10, "DES": 12, "PEB": 2, "NOP": 11,
+}
+
+
+def parse_apex_created_date(text: str):
+    """Ubah teks kolom Created Date APEX ('22-AUG-2026 10:40') jadi datetime.
+
+    Mengembalikan None kalau formatnya tidak dikenali — pemanggil harus
+    memperlakukannya sebagai 'umur tidak diketahui', bukan sebagai error.
+    """
+    if not text:
+        return None
+
+    m = re.search(
+        r"(\d{1,2})[-/\s]([A-Za-z]{3,4})[-/\s](\d{4})(?:[\s,]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?",
+        text.strip(),
+    )
+    if not m:
+        return None
+
+    month = _MONTHS.get(m.group(2).upper()[:3])
+    if not month:
+        return None
+
+    try:
+        return datetime(
+            int(m.group(3)), month, int(m.group(1)),
+            int(m.group(4) or 0), int(m.group(5) or 0), int(m.group(6) or 0),
+        )
+    except ValueError:
+        return None
+
+
+def _row_created_age(row) -> float:
+    """Umur report baris ini dalam detik, atau None kalau tidak terbaca."""
+    try:
+        cell = row.find_element(By.XPATH, './/td[contains(@headers,"CREATED_DATE")]')
+    except NoSuchElementException:
+        return None
+
+    created = parse_apex_created_date(cell.text.strip())
+    if not created:
+        return None
+
+    return (datetime.now() - created).total_seconds()
+
+
 def click_download_link(
     driver,
     file_prefix: str = None,
     customer_id: str = None,
     start_fmt: str = None,
     end_fmt: str = None,
-    deadline_ts: float = None
+    deadline_ts: float = None,
+    max_no_data_rounds: int = 3,
+    max_report_age: float = None
 ) -> str:
     print(f"Menunggu link download {file_prefix} siap...")
     wait = WebDriverWait(driver, 30)
@@ -158,6 +300,8 @@ def click_download_link(
         search_key = f"_{customer_id}_{start_fmt}_{end_fmt}_"
     else:
         raise ValueError("Harus isi file_prefix ATAU customer_id + tanggal")
+
+    no_data_rounds = 0
 
     while True:
         # ⏱️ cek deadline global
@@ -181,12 +325,30 @@ def click_download_link(
 
         # 👉 DETEKSI NO DATA
         if driver.find_elements(By.CSS_SELECTOR, NO_DATA):
-            print(f"No data found untuk: {search_key}")
+            no_data_rounds += 1
+
+            # "No data found" = barisnya tidak terdaftar di host ini sama sekali.
+            # Beda dengan report yang masih diproses (barisnya ada, link belum
+            # muncul) — kasus itu ditangani loop di bawah sampai deadline.
+            # Menunggu lama di sini tidak akan mengubah apa pun, jadi cukup cek
+            # beberapa kali untuk menutupi jeda pendaftaran setelah upload.
+            if max_no_data_rounds and no_data_rounds >= max_no_data_rounds:
+                raise LookupError(
+                    f"Report '{search_key}' tidak terdaftar di host ini "
+                    f"setelah {no_data_rounds} kali cek"
+                )
+
+            print(f"No data found untuk: {search_key} ({no_data_rounds}/{max_no_data_rounds})")
             time.sleep(10)
             driver.refresh()
             continue
 
         rows = driver.find_elements(By.CSS_SELECTOR, "table.a-IRR-table tbody tr")
+
+        # Umur report (dari kolom Created Date) untuk baris yang cocok tapi
+        # belum punya link. Dipakai menilai apakah report-nya sudah basi.
+        pending_ages = []
+        unknown_age = False
 
         for row in rows:
             try:
@@ -222,6 +384,11 @@ def click_download_link(
 
                 # --- VALIDASI LINK ---
                 if not links:
+                    age = _row_created_age(row)
+                    if age is None:
+                        unknown_age = True
+                    else:
+                        pending_ages.append(age)
                     continue
 
                 link = links[0]
@@ -245,6 +412,17 @@ def click_download_link(
 
             except StaleElementReferenceException:
                 break
+
+        # Report yang dibuat jauh sebelum bot mulai menunggu tidak boleh dapat
+        # jatah deadline penuh lagi: kalau yang PALING BARU pun sudah lewat
+        # batas umur, antrian server-nya memang macet, bukan sekadar lambat.
+        if max_report_age and pending_ages and not unknown_age:
+            youngest = min(pending_ages)
+            if youngest > max_report_age:
+                raise StaleReportError(
+                    f"Report '{search_key}' sudah {youngest / 60:.0f} menit sejak dibuat "
+                    f"dan belum selesai (batas {max_report_age / 60:.0f} menit)"
+                )
 
         time.sleep(10)
         driver.refresh()
@@ -548,11 +726,17 @@ def process_apex_upload_and_request(file_name, base_file_name, file_path, downlo
 
     return False
 
-def is_server_unhealthy(failed_count: int, total_count: int, threshold: float = 0.51) -> bool:
-    if total_count == 0:
+def is_server_unhealthy(failed_count: int, total_count: int, threshold: float = 0.51,
+                        min_sample: int = 1) -> bool:
+    """Server dianggap bermasalah kalau porsi kegagalan NYATA melewati ambang.
+
+    ``min_sample`` mencegah vonis dari sampel kecil: 1 file gagal dari 1 file
+    yang tersisa dulu dihitung 100% walaupun belasan file lain di host yang
+    sama sukses.
+    """
+    if total_count == 0 or total_count < min_sample:
         return False
-    ratio = failed_count / total_count
-    return ratio >= threshold
+    return (failed_count / total_count) >= threshold
 
 def count_lines(file_path: Path) -> int:
     """Hitung jumlah baris file CSV dengan fallback encoding."""

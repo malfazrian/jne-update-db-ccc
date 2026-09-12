@@ -9,6 +9,76 @@ from parse_dates import normalize_all_dates
 EXCEL_MAX_ROWS = 1048576
 EXCEL_MAX_DATA_ROWS = EXCEL_MAX_ROWS - 1
 
+# Format tampilan tanggal di Excel.
+#
+# WAJIB diisi untuk SETIAP kolom datetime: kalau number_format dibiarkan
+# kosong, openpyxl memberi default 'yyyy-mm-dd h:mm:ss' sehingga kolom yang
+# semestinya tanggal saja ikut menampilkan jam 00:00:00.
+DATE_NUMBER_FORMATS = {
+    "TGL_ENTRY": "m/d/yy h:mm",
+    "DATE": "m/d/yyyy",
+}
+
+# Dipakai kolom datetime yang tidak disebut di atas (kolom jam kejadian).
+DEFAULT_DATETIME_FORMAT = "m/d/yy h:mm"
+
+
+def excel_date_format(column_name) -> str:
+    """Format Excel untuk satu kolom datetime."""
+    return DATE_NUMBER_FORMATS.get(column_name, DEFAULT_DATETIME_FORMAT)
+
+
+def find_formula_cells(df) -> dict:
+    """{posisi_baris: [posisi_kolom, ...]} untuk sel teks yang diawali '='.
+
+    openpyxl menganggap string berawalan '=' sebagai RUMUS dan menulisnya
+    sebagai <f>...</f>.  Isi seperti nama shipper '= I2Y STORE =' jadi rumus
+    tidak sah, dan Excel menolak membuka file-nya tanpa proses recovery.
+    """
+    positions = {}
+
+    for i in range(df.shape[1]):
+        kolom = df.iloc[:, i]
+        if kolom.dtype != object:
+            continue
+
+        mask = kolom.map(lambda x: isinstance(x, str) and x.startswith("=")).to_numpy()
+        if not mask.any():
+            continue
+
+        for row_pos in mask.nonzero()[0]:
+            positions.setdefault(int(row_pos), []).append(i)
+
+    return positions
+
+
+def text_cell(ws, value):
+    """Sel yang dipaksa bertipe teks, supaya isinya tidak dibaca sebagai rumus."""
+    cell = WriteOnlyCell(ws, value=value)
+    cell.data_type = "s"
+    return cell
+
+
+def fix_formula_cells_in_sheet(ws, df, first_row: int = 2, first_col: int = 1):
+    """Perbaiki sel rumus palsu di worksheet biasa (bukan write_only).
+
+    Dipakai untuk jalur ``DataFrame.to_excel``: pandas menaruh nilainya lewat
+    openpyxl, jadi teks berawalan '=' ikut jadi rumus di sana.  Baris/kolom
+    dihitung dari posisi sel data pertama.
+    """
+    for row_pos, cols in find_formula_cells(df).items():
+        for col_pos in cols:
+            cell = ws.cell(row=first_row + row_pos, column=first_col + col_pos)
+            if isinstance(cell.value, str):
+                cell.data_type = "s"
+
+
+def save_excel_without_formulas(df, path, **kwargs):
+    """``df.to_excel`` yang aman: teks berawalan '=' tetap ditulis sebagai teks."""
+    with pd.ExcelWriter(path, engine="openpyxl") as writer:
+        df.to_excel(writer, index=False, **kwargs)
+        fix_formula_cells_in_sheet(writer.book.active, df)
+
 
 class TemplateSaver:
     CLOSE_STATUSES = {'Success', 'Return Shipper'}
@@ -182,21 +252,14 @@ class TemplateSaver:
         df = df.copy()
         columns = list(df.columns)
 
-        # Columns that need a specific Excel number_format
-        date_fmt_map = {"TGL_ENTRY": "m/d/yy h:mm", "DATE": "m/d/yyyy"}
+        # Format Excel untuk tiap kolom datetime. Semua kolom datetime harus
+        # dapat format eksplisit, kalau tidak openpyxl memakai
+        # 'yyyy-mm-dd h:mm:ss' dan kolom tanggal ikut menampilkan jam.
         date_col_idx = {}  # {column_position: format_string}
 
-        # Bulk-convert datetime64 columns to Python datetime objects
         for i, col in enumerate(columns):
             if pd.api.types.is_datetime64_any_dtype(df[col]):
-                if col in date_fmt_map:
-                    date_col_idx[i] = date_fmt_map[col]
-
-        # Object columns can be mixed-type; only inspect real strings.
-        for col in df.select_dtypes(include=["object"]).columns:
-            mask = df[col].apply(lambda x: isinstance(x, str) and x.startswith("="))
-            if mask.any():
-                df.loc[mask, col] = "'" + df.loc[mask, col].astype(str)
+                date_col_idx[i] = excel_date_format(col)
 
         # Replace ALL NA / NaN / NaT with None in one pass
         df = df.astype(object).where(pd.notna(df), None)
@@ -222,18 +285,22 @@ class TemplateSaver:
 
         _WOC = WriteOnlyCell  # local ref avoids repeated global lookup in tight loop
 
-        if date_col_idx:
-            for row_data in data:
-                for idx, fmt in date_col_idx.items():
-                    val = row_data[idx]
-                    if isinstance(val, datetime):
-                        cell = _WOC(ws, value=val)
-                        cell.number_format = fmt
-                        row_data[idx] = cell
-                ws.append(row_data)
-        else:
-            for row_data in data:
-                ws.append(row_data)
+        # Sel teks berawalan '=' harus dipaksa jadi teks; kalau tidak Excel
+        # menganggapnya rumus rusak dan meminta recovery saat file dibuka.
+        formula_pos = find_formula_cells(df)
+
+        for row_pos, row_data in enumerate(data):
+            for idx, fmt in date_col_idx.items():
+                val = row_data[idx]
+                if isinstance(val, datetime):
+                    cell = _WOC(ws, value=val)
+                    cell.number_format = fmt
+                    row_data[idx] = cell
+
+            for idx in formula_pos.get(row_pos, ()):
+                row_data[idx] = text_cell(ws, row_data[idx])
+
+            ws.append(row_data)
 
         wb.save(str(path))
 

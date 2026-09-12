@@ -3,7 +3,11 @@ import numpy as np
 import time
 import os
 from typing import Optional
-from template_saver import TemplateSaver
+from datetime import datetime
+from template_saver import (
+    TemplateSaver, excel_date_format, find_formula_cells, text_cell,
+    DATE_NUMBER_FORMATS, DEFAULT_DATETIME_FORMAT
+)
 from parse_dates import normalize_all_dates, try_parse_column
 
 class TemplateProcessor:
@@ -718,9 +722,27 @@ class TemplateProcessor:
             """
             try:
                 import openpyxl
+                from openpyxl.cell import WriteOnlyCell
             except ImportError:  # pragma: no cover - defensive
                 raise
+
+            # Tentukan format tanggal SEBELUM astype(object), karena konversi
+            # itu menghapus dtype datetime64 dan kolomnya jadi tidak terdeteksi.
+            # Tanpa number_format eksplisit openpyxl memakai
+            # 'yyyy-mm-dd h:mm:ss', jadi kolom DATE ikut menampilkan jam.
+            date_col_idx = {
+                i: excel_date_format(col)
+                for i, col in enumerate(dframe.columns)
+                if pd.api.types.is_datetime64_any_dtype(dframe[col])
+            }
+
             dframe = dframe.astype(object).where(pd.notna(dframe), None)
+
+            # Teks berawalan '=' (mis. nama shipper '= I2Y STORE =') ditulis
+            # openpyxl sebagai rumus. Rumusnya tidak sah, dan Excel menolak
+            # membuka file tanpa recovery — jadi sel-nya dipaksa jadi teks.
+            formula_pos = find_formula_cells(dframe)
+
             wb = openpyxl.Workbook(write_only=True)
             # ``write_only`` workbooks don't initialise an ``active`` sheet; create
             # one explicitly and give it a name if you care (defaults to
@@ -728,8 +750,22 @@ class TemplateProcessor:
             ws = wb.create_sheet()
             # header row
             ws.append(list(dframe.columns))
-            for row in dframe.itertuples(index=False):
-                ws.append(list(row))
+
+            for row_pos, row in enumerate(dframe.itertuples(index=False)):
+                row_data = list(row)
+
+                for i, fmt in date_col_idx.items():
+                    val = row_data[i]
+                    if isinstance(val, datetime):
+                        cell = WriteOnlyCell(ws, value=val)
+                        cell.number_format = fmt
+                        row_data[i] = cell
+
+                for i in formula_pos.get(row_pos, ()):
+                    row_data[i] = text_cell(ws, row_data[i])
+
+                ws.append(row_data)
+
             wb.save(path)
 
         # choose writer function depending on availability
@@ -749,9 +785,11 @@ class TemplateProcessor:
             if use_openpyxl:
                 _write_openpyxl(chunk_df, dest)
             else:
+                # Fallback tanpa openpyxl: xlsxwriter hanya bisa satu format
+                # untuk semua kolom, jadi dipakai format tanggal+jam.
                 with pd.ExcelWriter(dest, engine='xlsxwriter',
-                                    datetime_format='yyyy-mm-dd',
-                                    date_format='yyyy-mm-dd') as writer:
+                                    datetime_format=DEFAULT_DATETIME_FORMAT,
+                                    date_format=DATE_NUMBER_FORMATS['DATE']) as writer:
                     chunk_df.to_excel(writer, index=False)
 
         if len(df) > EXCEL_MAX_ROWS:

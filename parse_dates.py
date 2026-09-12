@@ -78,21 +78,55 @@ def _try_parse_string_series(s: pd.Series, debug=False):
         except Exception:
             pass
 
+    # 0) format eksplisit dulu, baru tebakan pandas.
+    #
+    # pandas menebak format dari NILAI PERTAMA saja lalu memaksakannya ke
+    # seluruh kolom. Untuk '21-aug-2026 17:08' tebakannya jadi
+    # '%d-aug-%Y %H:%m' — 'aug' dianggap teks biasa dan MENIT dibaca sebagai
+    # BULAN. Baris bermenit 01-12 pun berpindah bulan tanpa error sama sekali.
+    # Karena itu format eksplisit yang cocok paling banyak dipakai lebih dulu.
+    best_fmt, best_parsed, best_hits = None, None, 0
+    contoh = s.dropna()
+    if len(contoh) > 5000:
+        contoh = contoh.sample(5000, random_state=0)
+
+    if len(contoh):
+        for fmt in COMMON_FORMATS:
+            try:
+                hits = pd.to_datetime(contoh, format=fmt, errors="coerce").notna().sum()
+            except Exception:
+                continue
+            if hits > best_hits:
+                best_fmt, best_hits = fmt, hits
+
+    # Ambang 90%: kalau hanya sebagian kecil yang cocok, kolomnya campur
+    # format dan lebih aman diserahkan ke tahap-tahap berikutnya.
+    if best_fmt and best_hits >= 0.9 * len(contoh):
+        try:
+            best_parsed = pd.to_datetime(s, format=best_fmt, errors="coerce")
+            result.update(best_parsed)
+            methods_used.append((f"format_dominan:{best_fmt}", int(best_parsed.notna().sum())))
+        except Exception:
+            pass
+
     # 1) fast try: pandas infer_datetime_format dayfirst=False
     try:
-        parsed = pd.to_datetime(s, errors='coerce', dayfirst=False)
-        parsed_count = parsed.notna().sum()
-        result.update(parsed)
-        methods_used.append(("pandas_infer_dayfirst=False", parsed_count))
+        sisa = result.isna() & s.notna()
+        if sisa.any():
+            parsed = pd.to_datetime(s[sisa], errors='coerce', dayfirst=False)
+            result.update(parsed)
+            methods_used.append(("pandas_infer_dayfirst=False", int(parsed.notna().sum())))
     except Exception:
         pass
 
     # 2) try dayfirst=True if it helps
     try:
-        parsed_df = pd.to_datetime(s, errors='coerce', dayfirst=True)
-        if parsed_df.notna().sum() > result.notna().sum():
-            result.update(parsed_df)
-            methods_used.append(("pandas_infer_dayfirst=True", parsed_df.notna().sum()))
+        sisa = result.isna() & s.notna()
+        if sisa.any():
+            parsed_df = pd.to_datetime(s[sisa], errors='coerce', dayfirst=True)
+            if parsed_df.notna().any():
+                result.update(parsed_df)
+                methods_used.append(("pandas_infer_dayfirst=True", int(parsed_df.notna().sum())))
     except Exception:
         pass
 

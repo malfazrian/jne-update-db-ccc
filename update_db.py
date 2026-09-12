@@ -22,7 +22,7 @@ from get_open_file import (
     clear_temp_subfolders
 )
 from logger import DualLogger
-from template_saver import TemplateSaver
+from template_saver import TemplateSaver, fix_formula_cells_in_sheet
 from config import load_app_config
 
 
@@ -362,6 +362,13 @@ def _merge_pair_ultra_fast(target_file, source_file):
                 header=False,
                 startrow=header_row_idx + 1
             )
+
+            # Teks berawalan '=' ikut ditulis openpyxl sebagai rumus. Rumusnya
+            # tidak sah dan Excel menolak membuka file tanpa recovery, jadi
+            # sel-selnya dikembalikan menjadi teks sebelum workbook disimpan.
+            sheet = writer.book.active
+            fix_formula_cells_in_sheet(sheet, df_meta, first_row=1)
+            fix_formula_cells_in_sheet(sheet, df_merged, first_row=header_row_idx + 2)
 
         # delete source
         try:

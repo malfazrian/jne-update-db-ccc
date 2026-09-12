@@ -5,10 +5,71 @@ from pathlib import Path
 import pandas as pd
 from selenium.webdriver.common.by import By
 from selenium.common.exceptions import TimeoutException
-from apex_ops import start_driver, upload_all_csv_in_folder, click_download_link, wait_for_download, login_to_apex, klik_report_status_awb, validate_uploaded_vs_downloaded, is_server_unhealthy
+from apex_ops import (
+    start_driver, upload_csv_file, click_download_link, wait_for_download,
+    login_to_apex, klik_report_status_awb, validate_uploaded_vs_downloaded,
+    is_server_unhealthy, StaleReportError, UPLOAD_OK, UPLOAD_QUOTA, UPLOAD_FAIL
+)
 from data_ops import extract_awb_from_csv, extract_awb_from_excel, extract_all_awbs_from_folder, save_awbs_to_csv
 from file_ops import get_csv_files, split_csv_file, ensure_folder, clear_folder_of_csvs, update_tracker, is_already_done, all_downloaded, rename_csv_file_with_suffix, merge_csv_files, get_base_filename
 from config import load_app_config
+
+
+# Jangan vonis server bermasalah dari sampel kecil (mis. 1 file sisa yang gagal).
+MIN_HEALTH_SAMPLE = 4
+
+# Kuota penarikan report bersifat sementara: tunggu di host yang sama.
+QUOTA_WAIT_SECONDS = 60
+QUOTA_MAX_WAIT_ROUNDS = 5
+
+# Batas tunggu untuk SATU file. Dulu satu deadline 90 menit dipakai bersama
+# semua file, jadi satu report yang macet menghabiskan jatah file-file lain.
+PER_FILE_DOWNLOAD_TIMEOUT = 60 * 60
+
+# Batas umur report dihitung dari kolom 'Created Date' di tabel APEX, BUKAN
+# dari saat bot mulai menunggu. Report yang dibuat lebih lama dari ini dan
+# masih 'On Process' praktis tidak akan selesai — daripada menunggu satu
+# deadline penuh lagi, langsung minta server membuatkan report baru.
+MAX_REPORT_AGE = 75 * 60
+
+
+def upload_with_quota_wait(driver, file_path: Path, wait_seconds: int = QUOTA_WAIT_SECONDS,
+                           max_wait_rounds: int = QUOTA_MAX_WAIT_ROUNDS, sleeper=time.sleep):
+    """Upload satu file; kalau kuota report penuh, tunggu lalu coba lagi.
+
+    Kuota penuh (ORA-20900) bukan tanda server rusak — pindah host malah
+    memaksa upload ulang semua file dari awal. Mengembalikan ``(status, message)``.
+    """
+    status, message = UPLOAD_FAIL, ""
+
+    for round_no in range(max_wait_rounds + 1):
+        status, message = upload_csv_file(driver, file_path.resolve())
+
+        if status != UPLOAD_QUOTA:
+            return status, message
+
+        if round_no == max_wait_rounds:
+            break
+
+        print(
+            f"⏳ Kuota report penuh untuk {file_path.name}, tunggu {wait_seconds} detik "
+            f"({round_no + 1}/{max_wait_rounds})."
+        )
+        sleeper(wait_seconds)
+
+    return status, message
+
+
+def reset_pending_uploads(tracker_path: Path, upload_dir: Path):
+    """Lupakan status upload file yang belum sempat di-download.
+
+    Report hanya bisa diunduh dari host tempat file itu di-upload, jadi saat
+    pindah host semua file yang belum selesai harus dikirim ulang di sana.
+    """
+    for file in upload_dir.glob("*.csv"):
+        base_name = get_base_filename(file.name)
+        if not is_already_done(tracker_path, base_name, "downloaded"):
+            update_tracker(tracker_path, base_name, uploaded=False, downloaded=False)
 
 
 def normalize_awb(value):
@@ -185,6 +246,9 @@ def upload_apex(
                 to_upload = [f for f in upload_dir.glob("*.csv") if not is_already_done(tracker_path, get_base_filename(f.name), "uploaded")]
                 failed_uploads = []
 
+                quota_blocked = False
+                attempted = 0
+
                 for file in sorted(to_upload):
                     base_name = get_base_filename(file.name)
                     # Check retry count for this file
@@ -193,23 +257,39 @@ def upload_apex(
                         print(f"Melebihi batas retry untuk {base_name}, skip upload.")
                         continue
                     try:
-                        success = upload_all_csv_in_folder(driver, file)
+                        status, _ = upload_with_quota_wait(driver, file)
+
+                        if status == UPLOAD_QUOTA:
+                            # Kuota host ini masih penuh setelah beberapa kali
+                            # tunggu; sisa file diteruskan ke host lain (kuota
+                            # tiap host terpisah), tanpa dihitung sebagai gagal.
+                            print(f"⏭️ Kuota {host} belum pulih di {file.name}, pindah host.")
+                            quota_blocked = True
+                            break
+
+                        attempted += 1
+                        success = status == UPLOAD_OK
                         update_tracker(tracker_path, base_name, uploaded=success)
                         if not success:
                             failed_uploads.append(file)
                     except Exception as e:
                         print(f"Upload gagal untuk {file.name}: {e}")
+                        attempted += 1
                         failed_uploads.append(file)
 
-                total_files = len(to_upload)
+                if quota_blocked:
+                    reset_pending_uploads(tracker_path, upload_dir)
+                    raise RuntimeError("APEX_QUOTA_EXHAUSTED")
+
                 failed_count = len(failed_uploads)
 
-                if is_server_unhealthy(failed_count, total_files):
+                if is_server_unhealthy(failed_count, attempted, min_sample=MIN_HEALTH_SAMPLE):
                     print(
                         f"🚨 Server {host} bermasalah saat upload "
-                        f"({failed_count}/{total_files} gagal, >51%). "
+                        f"({failed_count}/{attempted} gagal nyata, >51%). "
                         f"Pindah ke host berikutnya."
                     )
+                    reset_pending_uploads(tracker_path, upload_dir)
                     raise RuntimeError("SERVER_UNHEALTHY_UPLOAD")
 
                 if not failed_uploads:
@@ -236,8 +316,8 @@ def upload_apex(
                 for file in renamed_files:
                     base_name = get_base_filename(file.name)
                     try:
-                        success = upload_all_csv_in_folder(driver, file)
-                        update_tracker(tracker_path, base_name, uploaded=success)
+                        status, _ = upload_with_quota_wait(driver, file)
+                        update_tracker(tracker_path, base_name, uploaded=status == UPLOAD_OK)
                     except Exception as ue:
                         print(f"Gagal upload ulang {file.name}: {ue}")
 
@@ -247,10 +327,6 @@ def upload_apex(
             while retry_loop:
                 failed_downloads = []
 
-                # ⏱️ global deadline: 1 jam 30 menit dari sekarang
-                GLOBAL_TIMEOUT = 60 * 90
-                deadline_ts = time.time() + GLOBAL_TIMEOUT
-
                 pending_downloads = [
                     f for f in sorted(upload_dir.glob("*.csv"))
                     if not is_already_done(tracker_path, get_base_filename(f.name), "downloaded")
@@ -258,6 +334,9 @@ def upload_apex(
 
                 for file in pending_downloads:
                     base_name = get_base_filename(file.name)
+
+                    # ⏱️ deadline dihitung ulang untuk tiap file
+                    deadline_ts = time.time() + PER_FILE_DOWNLOAD_TIMEOUT
 
                     try:
                         driver.refresh()
@@ -272,7 +351,8 @@ def upload_apex(
                         filename = click_download_link(
                             driver,
                             file_prefix=file.stem,
-                            deadline_ts=deadline_ts
+                            deadline_ts=deadline_ts,
+                            max_report_age=MAX_REPORT_AGE
                         )
 
                         downloaded_path = wait_for_download(
@@ -313,6 +393,21 @@ def upload_apex(
 
                             failed_downloads.append(file)
 
+                    except StaleReportError as e:
+                        # Report-nya terdaftar tapi macet di antrian server sejak
+                        # lama. Menunggu lebih lama tidak menolong — serahkan ke
+                        # retry supaya server membuatkan report baru.
+                        print(f"🥀 {file.name}: {e}")
+                        failed_downloads.append(file)
+                        continue
+
+                    except LookupError as e:
+                        # Report tidak terdaftar di host ini — menunggu sampai
+                        # deadline percuma, langsung serahkan ke retry/host lain.
+                        print(f"🔎 {file.name}: {e}")
+                        failed_downloads.append(file)
+                        continue
+
                     except TimeoutError as e:
                         print(f"⏱️ Skip {file.name}: {e}")
                         failed_downloads.append(file)
@@ -326,7 +421,7 @@ def upload_apex(
 
                 failed_count = len(failed_downloads)
 
-                if is_server_unhealthy(failed_count, total_checked):
+                if is_server_unhealthy(failed_count, total_checked, min_sample=MIN_HEALTH_SAMPLE):
                     print(
                         f"🚨 Server {host} bermasalah saat download "
                         f"({failed_count}/{total_checked} gagal, >51%). "
@@ -364,8 +459,9 @@ def upload_apex(
                 for file in renamed_files:
                     try:
                         klik_report_status_awb(driver)
-                        success = upload_all_csv_in_folder(driver, file.resolve())
-                        update_tracker(tracker_path, get_base_filename(file.name), uploaded=success)
+                        status, _ = upload_with_quota_wait(driver, file)
+                        update_tracker(tracker_path, get_base_filename(file.name),
+                                       uploaded=status == UPLOAD_OK)
                     except Exception as ue:
                         print(f"Gagal upload ulang {file.name}: {ue}")
                 continue

@@ -83,7 +83,9 @@ def main() -> None:
         )
         processed_awb = pd.read_csv(status_file, dtype=str)
         recorded_source = Path(processed_awb["SOURCE_FILE"].iloc[0])
-        source_dir = recorded_source.parent
+        from consolidate_open import original_source
+        original = original_source(recorded_source)
+        source_dir = original.parent
         recovery_source = find_source(recorded_source, archive_root)
 
         if recovery_source != recorded_source:
@@ -104,13 +106,19 @@ def main() -> None:
             base_dir=source_dir,
         )
 
-        if recorded_source.exists():
+        marker = recorded_source.parent / "original_archived"
+        is_batch = original != recorded_source
+        if original.exists() and (not is_batch or not marker.exists()):
             month_code = saver.get_month_code(processed_awb, source_dir)
             archive_file(
-                recorded_source,
+                original,
                 month_code,
                 archive_root=archive_root,
             )
+            if original.exists():
+                raise RuntimeError(f"Source still locked after archive: {original}")
+            if is_batch:
+                marker.write_text("archived", encoding="utf-8")
             print(
                 f"Archived original source: {recorded_source}",
                 flush=True,

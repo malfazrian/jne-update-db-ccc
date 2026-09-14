@@ -200,5 +200,57 @@ python result_checker.py file1.xlsx file2.xlsx mismatch_output.csv --verbose
 
 ## Suggested next improvements
 
+### OPEN consolidation and bounded input batches
+
+After successful template generation, the pipeline consolidates standard monthly
+OPEN files into `OPEN SEP.xlsx`, `OPEN SEP 2.xlsx`, etc., with at most 1,000,000
+data rows plus a header per file. All data sheets must have the same columns.
+RECOVERY and CLOSE files are not included. No rows are deduplicated during merging.
+
+The default `auto` engine uses direct XML streaming for plain single-sheet files
+with identical styles/themes/date systems and no shared-string table. Cell payloads
+and style IDs remain unchanged; row addresses are adjusted, and worksheet SHA256
+and ZIP CRC verify the written data without rebuilding Python cell objects.
+Compression level 1 trades somewhat larger output files for faster writing.
+Progress is shown every five seconds while reading, then per verification/copy stage.
+`--engine xml` requires the fast path; `--engine cells` selects the compatibility path.
+
+The compatibility engine streams values and styles, then verifies them by reading
+each output again. Shared strings use a temporary SQLite database instead of an in-memory list.
+Column widths and frozen panes follow the source at each output boundary.
+Formula cells or incompatible headers/themes stop publication. Workbook objects
+such as charts, tables, conditional formatting, and custom individual row heights
+are not copied; this is intended for the bot's plain tabular OPEN outputs.
+
+Outputs are built under the repo's `temp/consolidation` directory (drive D, not
+the system TEMP on C) and copied/verified on the destination share before
+replacement. Original files remain in `<month folder>/_open_archive/<timestamp>`.
+These backups are intentionally retained; disk space is needed for source, staging,
+uncompressed worksheet temporary files, and outputs. Do not consolidate while another
+process is writing the same monthly files. An interrupted publication has a
+`transaction.json` and recoverable originals in that archive directory.
+
+Manual use (per month):
+
+Double-click `run_consolidate_open.bat`, or run `python consolidate_open.py`
+without arguments, then choose the month number. Folders are discovered using
+`input_base_path` and `input_months` from the bot configuration. Enter 0 to cancel.
+Explicit arguments remain available for automation:
+
+```powershell
+python consolidate_open.py "\\192.168.9.72\2026\9. SEPTEMBER 2026" --month SEP
+```
+
+Fresh pipeline runs stream Excel input into local batches of 25,000 rows before
+pandas processing. Resume retains these batches and their original-source mapping.
+This bounds the AWB processing units; RT/FW/reference processing still has its own
+memory requirements. Existing legacy resume artifacts are not automatically repartitioned.
+
+Synthetic memory check (optional development dependency: psutil):
+
+```powershell
+python tests/benchmark_consolidate.py 100000
+```
+
 - Add structured logging and run metadata (duration, row counts per step).
 - Add smoke tests for `process_status.py`, `process_status_rt.py`, and `process_template.py`.

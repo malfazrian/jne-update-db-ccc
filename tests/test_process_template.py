@@ -57,6 +57,16 @@ def test_process_awb_uses_exact_duplicate_expanding_lookups_and_shipper_mapping(
     assert result["BIG_GROUPING_CUST"].tolist() == ["BANK BCA", "BANK BCA"]
     assert result["PERIODE_WEEK"].tolist() == ["WEEK 1", "WEEK 1"]
 
+    # Missing dates promote .dt.month/year to float unless nullable integers
+    # are used; the valid row must never become 9.0.September 2026.0.
+    mixed = pd.concat([
+        awb_source(TGL_ENTRY=pd.Timestamp("2026-09-14")),
+        awb_source(TGL_ENTRY=pd.NaT),
+    ], ignore_index=True)
+    mixed_result = processor().process_awb(mixed, zona, undel, shipper, users, pod)
+    assert mixed_result.loc[mixed_result["TGL_ENTRY"].notna(), "PERIODE"].tolist() == ["9.September 2026"] * 2
+    assert mixed_result.loc[mixed_result["TGL_ENTRY"].isna(), "PERIODE"].isna().all()
+
 
 def posisi_source():
     return pd.DataFrame({

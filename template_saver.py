@@ -327,6 +327,20 @@ class TemplateSaver:
 
     def save(self, awb, base_dir):
 
+        # Preserve all invalid rows separately, even when AWB is populated or
+        # duplicates a valid row. They must never become OPEN/CLOSE output.
+        invalid_mask = awb["STATUS_POD_UPDATE"].astype("string").str.strip().eq("Invalid AWB").fillna(False)
+        blank_df = awb.loc[invalid_mask].copy()
+        if not blank_df.empty:
+            blank_dir = os.path.join(base_dir, "BLANK")
+            os.makedirs(blank_dir, exist_ok=True)
+            blank_path = os.path.join(blank_dir, "BLANK.xlsx")
+            print(f"Saving {len(blank_df):,} Invalid AWB rows -> {blank_dir}")
+            self.write_new_excel(blank_df, blank_path)
+        awb = awb.loc[~invalid_mask].copy()
+        if awb.empty:
+            return
+
         awb, removed_count = self.deduplicate_awb(awb, status_column="STATUS_POD_UPDATE")
 
         if removed_count:

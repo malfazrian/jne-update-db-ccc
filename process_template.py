@@ -152,11 +152,11 @@ class TemplateProcessor:
         # PERIODE
         awb["TGL_ENTRY"], _ = try_parse_column(awb["TGL_ENTRY"], "TGL_ENTRY")
         awb["PERIODE"] = (
-            awb["TGL_ENTRY"].dt.month.astype(str)
+            awb["TGL_ENTRY"].dt.month.astype("Int64").astype("string")
             + "."
             + awb["TGL_ENTRY"].dt.month_name()
             + " "
-            + awb["TGL_ENTRY"].dt.year.astype(str)
+            + awb["TGL_ENTRY"].dt.year.astype("Int64").astype("string")
         )
         sunday_week = awb["TGL_ENTRY"].dt.strftime("%U").astype("Int64").clip(lower=1)
         awb["PERIODE_WEEK"] = "WEEK " + sunday_week.astype(str)

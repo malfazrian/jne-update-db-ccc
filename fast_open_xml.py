@@ -23,10 +23,10 @@ FORMULA = re.compile(rb'<(?:\w+:)?f(?:\s|/?>)')
 UNSUPPORTED = re.compile(rb'<(?:mergeCells|conditionalFormatting|hyperlinks|drawing|tableParts|extLst|dataValidations)\b')
 
 
-def metadata(path):
+def metadata(path, allow_shared_strings=False):
     with ZipFile(path) as archive:
         names = archive.namelist()
-        if "xl/sharedStrings.xml" in names:
+        if "xl/sharedStrings.xml" in names and not allow_shared_strings:
             return None, "shared strings"
         if any(name.startswith(("xl/tables/", "xl/drawings/", "xl/externalLinks/")) for name in names):
             return None, "tables/drawings/external links"
@@ -45,7 +45,8 @@ def metadata(path):
         date1904 = props is not None and props.get("date1904") in ("1", "true")
         with archive.open("xl/worksheets/sheet1.xml") as sheet:
             start = sheet.read(8192)
-        if b'<worksheet xmlns="' + NS.encode() + b'"' not in start:
+        root_tag = re.search(rb'<worksheet\b[^>]*>', start)
+        if root_tag is None or not re.search(rb'\sxmlns=["\x27]' + re.escape(NS.encode()) + rb'["\x27]', root_tag.group()):
             return None, "nonstandard XML namespaces"
         return (archive.read("xl/styles.xml"),
                 archive.read("xl/theme/theme1.xml") if "xl/theme/theme1.xml" in names else None,

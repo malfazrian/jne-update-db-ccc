@@ -252,5 +252,55 @@ Synthetic memory check (optional development dependency: psutil):
 python tests/benchmark_consolidate.py 100000
 ```
 
+## Repair existing monthly outputs
+
+Double-click `run_cleanup_existing_output.bat`, or run
+`python cleanup_existing_output.py` and select a month number. Close Excel and
+stop bots that write to that monthly folder before starting.
+
+The standalone repair processes standard OPEN/CLOSE files in the month folder:
+
+- Corrects malformed numeric components in PERIODE, e.g.
+  `9.0.September 2026.0` to `9.September 2026`, without recalculating dates.
+- Moves rows whose STATUS_POD_UPDATE is `Invalid AWB` to `BLANK/BLANK.xlsx`,
+  or `BLANK 1.xlsx`, etc. Existing BLANK files remain untouched. Each source has
+  its own BLANK output so its styles are preserved; no merging or deduplication.
+
+Other cell values/types, column order, row styles/heights, column widths and
+non-worksheet XLSX entries are preserved. Only row/cell addresses and the used
+range change as rows move. Streaming XML avoids loading whole workbooks into RAM.
+Shared strings are indexed on disk with a bounded memory cache; the original
+shared-string table stays unchanged. Only corrected PERIODE cells become inline
+text, retaining their cell style. Rich-text PERIODE corrections are rejected to
+avoid losing run formatting. Files with formulas or unsupported worksheet features are rejected
+before any source is replaced, rather than converted with possible formatting loss.
+Plain AutoFilter dropdowns are preserved verbatim, including their original range
+and workbook filter name. After rows move, that range can include empty rows;
+no filter settings are rewritten. Active filter criteria/sorting remain unsupported.
+
+Every output row and unchanged package entry is verified against the source before
+publication. Exact original files are backed up under
+`<month>/_cleanup_archive/<timestamp>`; server copies are hash-checked. Local
+staging uses `temp/output_cleanup` on the repo drive. Allow space for staging,
+outputs and retained backups. A failed publication attempts rollback. If a machine
+or network interruption prevents recovery, retain the backups, lock marker and
+`transaction.json`; resolve that transaction before retrying. Do not delete these
+as a shortcut to rerunning cleanup.
+
+Preview with the same full verification but no server changes:
+
+```powershell
+python cleanup_existing_output.py --check
+```
+
+An explicit monthly path is optional (also supports folders containing only CLOSE):
+
+```powershell
+python cleanup_existing_output.py "\\192.168.9.72\2026\9. SEPTEMBER 2026"
+```
+
+Cleanup is separate from the normal pipeline and does not repair files inside old
+archive folders. Repeating a successful cleanup does not move the same rows again.
+
 - Add structured logging and run metadata (duration, row counts per step).
 - Add smoke tests for `process_status.py`, `process_status_rt.py`, and `process_template.py`.

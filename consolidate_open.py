@@ -320,7 +320,7 @@ def original_source(source):
     return Path(json.loads(metadata.read_text(encoding="utf-8"))["original"]) if metadata.exists() else source
 
 
-def choose_month(folder=None, month=None):
+def choose_month(folder=None, month=None, title="Gabungkan file OPEN (maksimal 1 juta baris per file)."):
     from config import load_app_config
     from dateutil.relativedelta import relativedelta
     names = ("JANUARI", "FEBRUARI", "MARET", "APRIL", "MEI", "JUNI",
@@ -350,7 +350,7 @@ def choose_month(folder=None, month=None):
     if not choices:
         print("Tidak ada file OPEN bulanan yang ditemukan. Periksa koneksi folder server/config.json.")
         return None
-    print("\nGabungkan file OPEN (maksimal 1 juta baris per file).")
+    print("\n" + title)
     print("Pastikan bot lain tidak sedang menulis file di folder yang dipilih.\n")
     for index, (candidate, code, count) in enumerate(choices, 1):
         print(f"  {index}. {candidate.name} / OPEN {code} — {count} file")

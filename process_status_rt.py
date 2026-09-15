@@ -491,9 +491,26 @@ class RTStatusProcessor:
         remaining = [column for column in remaining if column not in final_dates]
         return df.loc[:, preferred + remaining + final_dates]
 
-    def process_rt(self) -> pd.DataFrame:
+    def process_rt(self, source_csv: Optional[str] = None) -> pd.DataFrame:
         """Main processing function for RT status."""
-        df = self.load_rt_files()
+        if source_csv is None:
+            df = self.load_rt_files()
+        else:
+            try:
+                df = pd.read_csv(
+                    source_csv,
+                    encoding="utf-8-sig",
+                    dtype={"AWB": str, "ID_ACCOUNT": str},
+                    low_memory=False,
+                )
+            except UnicodeDecodeError:
+                df = pd.read_csv(
+                    source_csv,
+                    encoding="cp1252",
+                    dtype={"AWB": str, "ID_ACCOUNT": str},
+                    low_memory=False,
+                )
+            df.columns = df.columns.str.replace("\ufeff", "", regex=False).str.strip()
         
         if df.empty:
             print("No data to process.")

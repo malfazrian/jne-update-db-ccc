@@ -5,3 +5,4 @@ selenium
 requests
 python-dateutil
 pywin32
+duckdb

@@ -566,6 +566,15 @@ def main(resume=False):
         for month in sorted(months):
             consolidate_folder(folder, month)
 
+    # Refresh seluruh populasi RT yang masih open setelah delivery selesai.
+    # Tracker terpisah membuat chunk APEX dapat dilanjutkan dengan --resume.
+    if getattr(cfg, "rt_refresh_enabled", False):
+        print("STEP 7 : REFRESH OPEN RT DATABASE")
+        from rt_db_refresh import refresh_open_rt
+        refresh_open_rt(cfg, base_dir, resume=resume)
+    else:
+        print("STEP 7 : REFRESH OPEN RT DATABASE (disabled)")
+
 
 if __name__ == "__main__":
     app_dir = Path(__file__).resolve().parent

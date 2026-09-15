@@ -64,6 +64,10 @@ class AppConfig:
     apex_username: str
     apex_password: str
     apex_headless: bool
+    rt_refresh_enabled: bool
+    rt_parquet_dir: str
+    rt_ingestion_script: str
+    rt_ingestion_python: str
 
 
 def load_app_config() -> AppConfig:
@@ -101,4 +105,19 @@ def load_app_config() -> AppConfig:
             str(_cfg_value("BOT_APEX_HEADLESS", json_cfg, "apex_headless", "true")),
             True,
         ),
+        rt_refresh_enabled=_to_bool(
+            str(_cfg_value("BOT_RT_REFRESH_ENABLED", json_cfg, "rt_refresh_enabled", "true")),
+            True,
+        ),
+        rt_parquet_dir=str(_cfg_value(
+            "BOT_RT_PARQUET_DIR", json_cfg, "rt_parquet_dir", r"D:\RYAN\parquet_rt_db"
+        )),
+        rt_ingestion_script=str(_cfg_value(
+            "BOT_RT_INGESTION_SCRIPT", json_cfg, "rt_ingestion_script",
+            r"D:\RYAN\Python Scripts\Parquet DB\rt_to_parquet.py",
+        )),
+        rt_ingestion_python=str(_cfg_value(
+            "BOT_RT_INGESTION_PYTHON", json_cfg, "rt_ingestion_python",
+            r"D:\RYAN\Python Scripts\Parquet DB\.venv\Scripts\python.exe",
+        )),
     )

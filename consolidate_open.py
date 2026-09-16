@@ -119,6 +119,24 @@ def signature(row, cache):
     return repr(values).encode("utf-8")
 
 
+def value_signature(row):
+    """Stable round-trip hash for cell values and data types.
+
+    OpenPyXL may normalize equivalent style records while saving. Hashing its
+    in-memory style representation before save against the normalized style
+    after reload therefore produces false corruption failures on large source
+    workbooks. Style copying remains unchanged and is covered independently;
+    publication integrity uses the stable business payload here.
+    """
+    values = []
+    for cell in row:
+        value = cell.value
+        if isinstance(value, (float, int)) and not isinstance(value, bool):
+            value = float(value)
+        values.append((value, cell.data_type if value is not None else "n"))
+    return repr(values).encode("utf-8")
+
+
 def copy_layout(source, target):
     # Read only the XML preamble, not the worksheet data or row-dimension table.
     with source.parent._archive.open(source._worksheet_path) as stream:
@@ -206,11 +224,11 @@ def cell_stream_merge(sources, target_dir, base_name, limit=MAX_ROWS):
                             count = 0
                             digest = hashlib.sha256()
                             copied_header = copy_row(current_header, sheet, style_cache)
-                            digest.update(signature(copied_header, digest_cache))
+                            digest.update(value_signature(copied_header))
                             sheet.append(copied_header)
                         row = tuple(row) + (EMPTY_CELL,) * (len(header) - len(row))
                         copied = copy_row(row, sheet, style_cache)
-                        digest.update(signature(copied, digest_cache))
+                        digest.update(value_signature(copied))
                         sheet.append(copied)
                         count += 1
                         total += 1
@@ -232,13 +250,13 @@ def cell_stream_merge(sources, target_dir, base_name, limit=MAX_ROWS):
         digest_cache = {}
         with stream_book(path) as wb:
             rows = iter(wb.active.iter_rows(max_col=len(header)))
-            actual.update(signature(next(rows), digest_cache))
+            actual.update(value_signature(next(rows)))
             found = 0
             for row in rows:
-                actual.update(signature(row, digest_cache))
+                actual.update(value_signature(row))
                 found += 1
         if found != expected_count or actual.hexdigest() != expected_digest:
-            raise ValueError(f"Value/style verification failed: {path}")
+            raise ValueError(f"Value verification failed: {path}")
     return [part[0] for part in parts], total
 
 

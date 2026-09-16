@@ -578,4 +578,22 @@ def main(resume=False):
 
 if __name__ == "__main__":
     app_dir = Path(__file__).resolve().parent
-    run_with_logging(main, app_dir / "temp" / "tracker" / "log.txt")
+    try:
+        run_with_logging(main, app_dir / "temp" / "tracker" / "log.txt")
+    except BaseException:
+        # A delivery failure used to prevent the independent RT population
+        # from ever being refreshed. Preserve the delivery error/exit status,
+        # but still attempt the resumable RT refresh and log it separately.
+        try:
+            failed_cfg = load_app_config()
+            if failed_cfg.rt_refresh_enabled:
+                from rt_db_refresh import refresh_open_rt
+                run_with_logging(
+                    lambda: refresh_open_rt(failed_cfg, app_dir, resume=True),
+                    app_dir / "temp" / "tracker" / "rt_refresh.log",
+                )
+        except BaseException:
+            # run_with_logging already records the RT traceback. The original
+            # delivery failure remains the primary process failure.
+            pass
+        raise

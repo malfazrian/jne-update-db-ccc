@@ -5,6 +5,7 @@ sheet XML is verified byte-for-byte by streaming SHA256 (ZIP CRC is also checked
 Unsupported workbook features use the general consolidation path instead.
 """
 import hashlib
+from io import BytesIO
 from pathlib import Path
 import re
 import time
@@ -134,16 +135,19 @@ def merge(sources, target_dir, base_name, limit=1_000_000):
     target_dir = Path(target_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
     styles, theme, date1904 = metadata(sources[0])[0]
-    skeleton = target_dir / ".xml_skeleton.xlsx"
+    # The tiny workbook skeleton need not touch disk (Windows scanners can
+    # briefly lock a newly written file and prevent immediate deletion).
+    skeleton = BytesIO()
     wb = Workbook(write_only=True)
     wb.create_sheet("OPEN")
     if date1904:
         wb.epoch = CALENDAR_MAC_1904
     wb.save(skeleton)
+    skeleton.seek(0)
     with ZipFile(skeleton) as package:
         entries = {name: package.read(name) for name in package.namelist()
                    if name not in ("xl/worksheets/sheet1.xml", "xl/styles.xml")}
-    skeleton.unlink()
+    skeleton.close()
     entries["xl/styles.xml"] = styles
     if theme:
         entries["xl/theme/theme1.xml"] = theme

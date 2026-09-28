@@ -14,7 +14,17 @@ This project runs an end-to-end process:
 6. Save OPEN/CLOSE result files near source files.
 7. Archive original source files into daily archive folders.
 
+After template generation, OPEN outputs and the current run's CLOSE outputs
+are consolidated in each destination folder, with at most 1,000,000 data rows
+per file. Historical CLOSE files remain separate. CLOSE originals are retained
+under `_close_archive/<timestamp>/` after the merged files and network copies
+pass integrity verification. This also applies to `resume_step6.py`.
+
 Main entry point: `update_db.py`
+
+APEX processing uses each original input file directly, without staging it into
+25,000-row Excel batches. AWB upload CSV chunks still follow the configured
+`chunk_size`. Final OPEN/CLOSE consolidation remains enabled.
 
 ## Workflow summary
 

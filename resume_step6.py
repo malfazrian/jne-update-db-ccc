@@ -75,6 +75,8 @@ def main() -> None:
             raise ValueError(f"Status file not found: {start_name}")
         status_files = status_files[start_index:]
 
+    from consolidate_open import consolidate_close_folder
+    close_before = {}
     for index, status_file in enumerate(status_files, 1):
         file_stem = status_file.stem.replace(" processed_status", "")
         print(
@@ -86,6 +88,8 @@ def main() -> None:
         from consolidate_open import original_source
         original = original_source(recorded_source)
         source_dir = original.parent
+        if source_dir not in close_before:
+            close_before[source_dir] = set(source_dir.glob("CLOSE*.xlsx"))
         recovery_source = find_source(recorded_source, archive_root)
 
         if recovery_source != recorded_source:
@@ -136,6 +140,8 @@ def main() -> None:
         )
         processor.process()
 
+    for folder, before in close_before.items():
+        consolidate_close_folder(folder, set(folder.glob("CLOSE*.xlsx")) - before)
     print("RESUME STEP 6 COMPLETED", flush=True)
 
 

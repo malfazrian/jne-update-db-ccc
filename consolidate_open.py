@@ -69,12 +69,14 @@ def stream_book(path):
                     strings.db.commit()
                 self.shared_strings = strings
 
-        reader = Reader(path, read_only=True, data_only=False, keep_links=False)
+        reader = None
         try:
+            reader = Reader(path, read_only=True, data_only=False, keep_links=False)
             reader.read()
             yield reader.wb
         finally:
-            reader.archive.close()
+            if reader is not None:
+                reader.archive.close()
             strings.close()
 
 
@@ -131,8 +133,15 @@ def value_signature(row):
     values = []
     for cell in row:
         value = cell.value
+        # XLSX cannot preserve an explicit zero-length string as distinct from
+        # an empty cell: OpenPyXL writes it as an inline string without text
+        # and reads it back as None. They are equivalent for every downstream
+        # pipeline operation, so normalize both sides before hashing.
+        if value == "":
+            value = None
         if isinstance(value, (float, int)) and not isinstance(value, bool):
-            value = float(value)
+            # Match OpenPyXL's XLSX numeric serialization precision.
+            value = float(format(value, ".16g"))
         values.append((value, cell.data_type if value is not None else "n"))
     return repr(values).encode("utf-8")
 
@@ -267,13 +276,34 @@ def consolidate_folder(folder, month_code, limit=MAX_ROWS, engine="auto"):
     sources = sorted(p for p in folder.iterdir() if p.is_file() and pattern.fullmatch(p.name))
     if not sources:
         return []
+    return _consolidate_sources(folder, sources, f"OPEN {month_code}", "open", limit, engine)
+
+
+def consolidate_close_folder(folder, sources=None, limit=MAX_ROWS, engine="auto"):
+    """Consolidate a run's CLOSE outputs; retain historical files separately."""
+    folder = Path(folder)
+    pattern = re.compile(r"CLOSE(?: \d+)?(?:_part\d+)?\.xlsx", re.I)
+    sources = sorted(Path(p) for p in (sources if sources is not None else folder.iterdir())
+                     if Path(p).is_file() and pattern.fullmatch(Path(p).name))
+    if not sources:
+        return []
+    if any(p.parent.resolve() != folder.resolve() for p in sources):
+        raise ValueError("CLOSE sources must belong to the selected folder")
+    if len(sources) == 1:
+        return sources
+    # Reuse a selected name so historical CLOSE outputs cannot be overwritten.
+    base_name = sources[0].stem
+    return _consolidate_sources(folder, sources, base_name, "close", limit, engine)
+
+
+def _consolidate_sources(folder, sources, base_name, kind, limit, engine):
     snapshot = {p: (p.stat().st_size, p.stat().st_mtime_ns) for p in sources}
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    backup = folder / "_open_archive" / stamp
+    backup = folder / f"_{kind}_archive" / stamp
     scratch_root = Path(__file__).resolve().parent / "temp" / "consolidation"
     scratch_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="open-consolidate-", dir=scratch_root) as scratch:
-        outputs, total = stream_merge(sources, Path(scratch), f"OPEN {month_code}", limit, engine=engine)
+        outputs, total = stream_merge(sources, Path(scratch), base_name, limit, engine=engine)
         backup.mkdir(parents=True)
         staged = backup / "new"
         staged.mkdir()
@@ -284,7 +314,7 @@ def consolidate_folder(folder, month_code, limit=MAX_ROWS, engine="auto"):
             if file_digest(output) != file_digest(destination):
                 raise ValueError(f"Copy validation failed: {destination}")
         if any((p.stat().st_size, p.stat().st_mtime_ns) != snapshot[p] for p in sources):
-            raise RuntimeError("OPEN files changed during consolidation; publication cancelled")
+            raise RuntimeError(f"{kind.upper()} files changed during consolidation; publication cancelled")
         if any((folder / p.name).exists() and (folder / p.name) not in sources for p in outputs):
             raise FileExistsError("Output collision; publication cancelled")
         journal = backup / "transaction.json"
@@ -306,7 +336,7 @@ def consolidate_folder(folder, month_code, limit=MAX_ROWS, engine="auto"):
                 (backup / original.name).rename(original)
             raise
         journal.write_text(json.dumps({"state": "completed", "rows": total}), encoding="utf-8")
-        print(f"Consolidated {len(sources)} files, {total:,} rows -> {len(outputs)} OPEN files. Backup: {backup}")
+        print(f"Consolidated {len(sources)} files, {total:,} rows -> {len(outputs)} {kind.upper()} files. Backup: {backup}", flush=True)
         return published
 
 

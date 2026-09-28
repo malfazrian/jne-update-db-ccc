@@ -4,7 +4,13 @@ import pytest
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill, Alignment
 
-from consolidate_open import stream_merge, consolidate_folder, stage_inputs, original_source
+from consolidate_open import (
+    stream_merge,
+    consolidate_folder,
+    stage_inputs,
+    original_source,
+    value_signature,
+)
 
 
 def create(path, rows, header=("AWB", "DATE", "TEXT")):
@@ -22,6 +28,46 @@ def create(path, rows, header=("AWB", "DATE", "TEXT")):
         if isinstance(row[-1], str) and row[-1].startswith("="):
             ws.cell(ws.max_row, 3).data_type = "s"
     wb.save(path)
+
+
+def test_value_signature_treats_empty_string_as_empty_cell():
+    workbook = Workbook()
+    sheet = workbook.active
+    explicit_empty = sheet.cell(1, 1, value="")
+    blank = sheet.cell(1, 2, value=None)
+    assert value_signature([explicit_empty]) == value_signature([blank])
+
+
+def test_cell_merge_verifies_excel_numeric_precision(tmp_path):
+    from zipfile import ZipFile, ZIP_DEFLATED
+    source = tmp_path / "precision.xlsx"
+    wb = Workbook()
+    wb.active.append(["AWB", "VALUE"])
+    wb.active.append(["001", 1.234567890123457])
+    wb.save(source)
+    # External Excel producers can store more digits than OpenPyXL writes.
+    with ZipFile(source) as archive:
+        entries = {name: archive.read(name) for name in archive.namelist()}
+    entries["xl/worksheets/sheet1.xml"] = entries["xl/worksheets/sheet1.xml"].replace(
+        b"1.234567890123457", b"1.2345678901234567")
+    with ZipFile(source, "w", ZIP_DEFLATED) as archive:
+        for name, data in entries.items():
+            archive.writestr(name, data)
+    outputs, count = stream_merge([source], tmp_path / "out", "OPEN", engine="cells")
+    assert count == 1
+    result = load_workbook(outputs[0])
+    try:
+        assert result.active["A2"].value == "001"
+        assert result.active["B2"].value == 1.234567890123457
+    finally:
+        result.close()
+
+
+def test_missing_stream_input_preserves_original_error(tmp_path):
+    from consolidate_open import stream_book
+    with pytest.raises(FileNotFoundError):
+        with stream_book(tmp_path / "missing.xlsx"):
+            pass
 
 
 def test_stream_merge_splits_and_preserves_values_styles(tmp_path):
@@ -56,6 +102,38 @@ def test_publish_archives_sources_and_ignores_recovery(tmp_path):
     assert not (tmp_path / "OPEN SEP 1.xlsx").exists()
     assert len(list((tmp_path / "_open_archive").rglob("OPEN SEP*.xlsx"))) == 2
     assert recovery.exists()
+
+
+def test_close_consolidation_preserves_history_and_splits(tmp_path):
+    from consolidate_open import consolidate_close_folder
+    historical = tmp_path / "CLOSE 1.xlsx"
+    create(historical, [["old", None, "history"]])
+    before = historical.read_bytes()
+    sources = [tmp_path / "CLOSE 25.xlsx", tmp_path / "CLOSE 26.xlsx"]
+    create(sources[0], [["1", None, "one"], ["2", None, "two"]])
+    create(sources[1], [["3", None, "three"]])
+    outputs = consolidate_close_folder(tmp_path, sources, limit=2)
+    assert len(outputs) == 2
+    assert historical.read_bytes() == before
+    assert not sources[1].exists()
+    assert len(list((tmp_path / "_close_archive").rglob("CLOSE*.xlsx"))) == 2
+    rows = []
+    for output in outputs:
+        wb = load_workbook(output)
+        rows.extend(list(wb.active.values)[1:])
+        wb.close()
+    assert [row[0] for row in rows] == ["1", "2", "3"]
+
+
+def test_close_schema_mismatch_leaves_sources_intact(tmp_path):
+    from consolidate_open import consolidate_close_folder
+    a, b = tmp_path / "CLOSE 1.xlsx", tmp_path / "CLOSE 2.xlsx"
+    create(a, [["1", None, "one"]])
+    create(b, [["2", None, "two"]], header=("OTHER", "DATE", "TEXT"))
+    before = a.read_bytes(), b.read_bytes()
+    with pytest.raises(ValueError, match="Column mismatch"):
+        consolidate_close_folder(tmp_path)
+    assert (a.read_bytes(), b.read_bytes()) == before
 
 
 def test_mismatch_keeps_originals(tmp_path):
@@ -126,7 +204,7 @@ def test_formula_aborts_without_replacing_source(tmp_path):
     assert source.read_bytes() == before
 
 
-def test_pipeline_batches_archive_once_and_consolidate(monkeypatch, tmp_path):
+def test_pipeline_processes_original_file_and_consolidates(monkeypatch, tmp_path):
     import pandas as pd
     from pathlib import Path
     from types import SimpleNamespace
@@ -137,6 +215,9 @@ def test_pipeline_batches_archive_once_and_consolidate(monkeypatch, tmp_path):
     create(source, [[str(i), None, "text"] for i in range(5)])
     monkeypatch.setattr(pipeline, "__file__", str(tmp_path / "update_db.py"))
     monkeypatch.setattr("consolidate_open.INPUT_BATCH_ROWS", 2)
+    def forbidden_staging(*args, **kwargs):
+        pytest.fail("APEX input must remain the original file")
+    monkeypatch.setattr("consolidate_open.stage_inputs", forbidden_staging)
     cfg = SimpleNamespace(table_reference="unused", status_pod_excel_path="unused",
                           posisi_file="unused", hub_file="unused", chunk_size=20000,
                           archive_retention_days=14, input_base_path=str(month),
@@ -144,7 +225,9 @@ def test_pipeline_batches_archive_once_and_consolidate(monkeypatch, tmp_path):
     monkeypatch.setattr(pipeline, "load_app_config", lambda: cfg)
     monkeypatch.setattr(pipeline, "get_recent_open_files", lambda **kw: [str(source)])
     monkeypatch.setattr(pipeline, "StatusProcessor", lambda **kw: None)
+    processed_inputs = []
     def process(index, file, processor, temp, status, chunk_size, resume):
+        processed_inputs.append(str(file))
         data = pd.read_excel(file, dtype=str)
         data["SOURCE_FILE"] = str(file)
         data.to_csv(status / f"{Path(file).stem} processed_status.csv", index=False)
@@ -158,11 +241,20 @@ def test_pipeline_batches_archive_once_and_consolidate(monkeypatch, tmp_path):
             saver = TemplateSaver()
             saver.write_new_excel(kw["df_awb"][["AWB", "DATE", "TEXT"]],
                                   saver.get_next_open_filename(kw["base_dir"], "SEP", ".xlsx"))
+            saver.write_new_excel(kw["df_awb"][["AWB", "DATE", "TEXT"]],
+                                  saver.get_next_close_filename(kw["base_dir"], ".xlsx"))
         return SimpleNamespace(process=save)
     monkeypatch.setattr(pipeline, "TemplateProcessor", template)
     pipeline.main()
+    assert processed_inputs == [str(source)]
+    assert not (tmp_path / "temp" / "input_batches").exists()
     assert [p.name for p in month.glob("OPEN *.xlsx")] == ["OPEN SEP.xlsx"]
     with_source = load_workbook(source)
     assert with_source.active.max_row == 6
     with_source.close()
     assert len(list((tmp_path / "data" / "archive").rglob("OPEN SEP_*.xlsx"))) == 1
+    close_outputs = list(month.glob("CLOSE*.xlsx"))
+    assert len(close_outputs) == 1
+    wb = load_workbook(close_outputs[0])
+    assert wb.active.max_row == 6
+    wb.close()

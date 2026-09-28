@@ -1,4 +1,5 @@
 import re
+import json
 import shutil
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
@@ -297,9 +298,6 @@ def main(resume=False):
         files = discover_sources(base_dir)
     else:
         files = get_recent_open_files(base_path=cfg.input_base_path, months=cfg.input_months)
-        from consolidate_open import stage_inputs
-        files = stage_inputs(files, temp_dir / "input_batches")
-        import json
         (temp_dir / "run_sources.json").write_text(json.dumps([str(f) for f in files]), encoding="utf-8")
 
     resume_queries = resume and all(
@@ -478,6 +476,20 @@ def main(resume=False):
     # =========================
 
     print("STEP 6 : GENERATE TEMPLATE")
+    from consolidate_open import original_source, consolidate_close_folder
+    close_before = {
+        folder: set(folder.glob("CLOSE*.xlsx"))
+        for folder in {original_source(file).parent for file in files}
+    }
+    close_manifest = temp_dir / "close_outputs_before.json"
+    if resume and close_manifest.exists():
+        saved = json.loads(close_manifest.read_text(encoding="utf-8"))
+        close_before = {folder: {Path(p) for p in saved.get(str(folder), before)}
+                        for folder, before in close_before.items()}
+    else:
+        close_manifest.write_text(json.dumps({str(folder): [str(p) for p in before]
+                                             for folder, before in close_before.items()}),
+                                  encoding="utf-8")
 
     files_for_template = [
         f.stem.replace(" processed_status", "")
@@ -558,6 +570,7 @@ def main(resume=False):
     from consolidate_open import consolidate_folder, original_source
     output_folders = {original_source(file).parent for file in files}
     for folder in sorted(output_folders):
+        consolidate_close_folder(folder, set(folder.glob("CLOSE*.xlsx")) - close_before[folder])
         months = set()
         for path in folder.glob("OPEN *.xlsx"):
             match = re.fullmatch(r"OPEN ([A-Z]{3})(?: \d+)?(?:_part\d+)?", path.stem)

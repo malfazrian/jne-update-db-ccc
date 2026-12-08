@@ -60,10 +60,13 @@ class AppConfig:
     chunk_size: int
     step1_max_workers: int
     archive_retention_days: int
+    log_retention_days: int
     apex_hosts: list[str]
     apex_username: str
     apex_password: str
     apex_headless: bool
+    apex_max_report_age_minutes: int
+    apex_per_file_download_timeout_minutes: int
     rt_refresh_enabled: bool
     rt_parquet_dir: str
     rt_ingestion_script: str
@@ -98,12 +101,27 @@ def load_app_config() -> AppConfig:
         chunk_size=_to_int(str(_cfg_value("BOT_CHUNK_SIZE", json_cfg, "chunk_size", 20000)), 20000),
         step1_max_workers=_to_int(str(_cfg_value("BOT_STEP1_MAX_WORKERS", json_cfg, "step1_max_workers", 3)), 3),
         archive_retention_days=_to_int(str(_cfg_value("BOT_ARCHIVE_RETENTION_DAYS", json_cfg, "archive_retention_days", 14)), 14),
+        log_retention_days=_to_int(str(_cfg_value("BOT_LOG_RETENTION_DAYS", json_cfg, "log_retention_days", 7)), 7),
         apex_hosts=hosts,
         apex_username=_cfg_required("BOT_APEX_USERNAME", json_cfg, "apex_username"),
         apex_password=_cfg_required("BOT_APEX_PASSWORD", json_cfg, "apex_password"),
         apex_headless=_to_bool(
             str(_cfg_value("BOT_APEX_HEADLESS", json_cfg, "apex_headless", "true")),
             True,
+        ),
+        apex_max_report_age_minutes=_to_int(
+            str(_cfg_value(
+                "BOT_APEX_MAX_REPORT_AGE_MINUTES", json_cfg,
+                "apex_max_report_age_minutes", 75,
+            )),
+            75,
+        ),
+        apex_per_file_download_timeout_minutes=_to_int(
+            str(_cfg_value(
+                "BOT_APEX_PER_FILE_DOWNLOAD_TIMEOUT_MINUTES", json_cfg,
+                "apex_per_file_download_timeout_minutes", 60,
+            )),
+            60,
         ),
         rt_refresh_enabled=_to_bool(
             str(_cfg_value("BOT_RT_REFRESH_ENABLED", json_cfg, "rt_refresh_enabled", "true")),

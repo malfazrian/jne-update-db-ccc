@@ -8,6 +8,7 @@
   "chunk_size": 20000,
   "step1_max_workers": 3,
   "archive_retention_days": 14,
+  "log_retention_days": 7,
   "rt_refresh_enabled": true,
   "rt_parquet_dir": "D:\\RYAN\\parquet_rt_db",
   "rt_ingestion_script": "D:\\RYAN\\Python Scripts\\Parquet DB\\rt_to_parquet.py",
@@ -15,5 +16,7 @@
   "apex_hosts": ["host_01", "host_02", "host_03", "host_04"],
   "apex_username": "<APEX_USERNAME>",
   "apex_password": "<APEX_PASSWORD>",
-  "apex_headless": true
+  "apex_headless": true,
+  "apex_max_report_age_minutes": 120,
+  "apex_per_file_download_timeout_minutes": 120
 }

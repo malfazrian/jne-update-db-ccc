@@ -75,8 +75,19 @@ def main() -> None:
             raise ValueError(f"Status file not found: {start_name}")
         status_files = status_files[start_index:]
 
-    from consolidate_open import consolidate_close_folder
-    close_before = {}
+    from consolidate_open import (
+        add_pending_close,
+        close_files_in,
+        consolidate_run_outputs,
+        load_pending_close,
+        original_source,
+        pending_for,
+        save_pending_close,
+    )
+    pending_path = base_dir / "temp" / "close_outputs_pending.json"
+    pending_close = load_pending_close(pending_path)
+    seen_close = {}
+    output_folders = set()
     for index, status_file in enumerate(status_files, 1):
         file_stem = status_file.stem.replace(" processed_status", "")
         print(
@@ -85,11 +96,13 @@ def main() -> None:
         )
         processed_awb = pd.read_csv(status_file, dtype=str)
         recorded_source = Path(processed_awb["SOURCE_FILE"].iloc[0])
-        from consolidate_open import original_source
         original = original_source(recorded_source)
         source_dir = original.parent
-        if source_dir not in close_before:
-            close_before[source_dir] = set(source_dir.glob("CLOSE*.xlsx"))
+        output_folders.add(source_dir)
+        if source_dir not in seen_close:
+            seen_close[source_dir] = close_files_in(source_dir) - pending_for(
+                pending_close, source_dir
+            )
         recovery_source = find_source(recorded_source, archive_root)
 
         if recovery_source != recorded_source:
@@ -98,17 +111,29 @@ def main() -> None:
                 flush=True,
             )
 
-        if recovery_source.suffix.lower() == ".csv":
-            source_awb = pd.read_csv(recovery_source, dtype=str)
-        else:
-            source_awb = pd.read_excel(recovery_source, dtype=str)
-
         saver = TemplateSaver()
         saver.recover_missing_awb(
-            source_df=source_awb,
+            source_df=recovery_source,
             output_df=processed_awb,
             base_dir=source_dir,
         )
+
+        processor = TemplateProcessor(
+            df_awb=processed_awb,
+            df_rt=processed_rt,
+            ref_file=cfg.table_reference,
+            output_file=f"{file_stem}.xlsx",
+            split_by_status=True,
+            split_by_periode=True,
+            output_format="excel",
+            base_dir=source_dir,
+        )
+        processor.process()
+
+        now_close = close_files_in(source_dir)
+        add_pending_close(pending_close, source_dir, now_close - seen_close[source_dir])
+        seen_close[source_dir] = now_close
+        save_pending_close(pending_path, pending_close)
 
         marker = recorded_source.parent / "original_archived"
         is_batch = original != recorded_source
@@ -128,20 +153,11 @@ def main() -> None:
                 flush=True,
             )
 
-        processor = TemplateProcessor(
-            df_awb=processed_awb,
-            df_rt=processed_rt,
-            ref_file=cfg.table_reference,
-            output_file=f"{file_stem}.xlsx",
-            split_by_status=True,
-            split_by_periode=True,
-            output_format="excel",
-            base_dir=source_dir,
-        )
-        processor.process()
-
-    for folder, before in close_before.items():
-        consolidate_close_folder(folder, set(folder.glob("CLOSE*.xlsx")) - before)
+    remaining, errors = consolidate_run_outputs(output_folders, pending_close)
+    save_pending_close(pending_path, remaining)
+    if errors:
+        details = "; ".join(f"{folder}: {exc}" for folder, exc in errors)
+        raise RuntimeError(f"Consolidation failed: {details}") from errors[0][1]
     print("RESUME STEP 6 COMPLETED", flush=True)
 
 

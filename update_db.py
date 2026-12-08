@@ -1,4 +1,3 @@
-import re
 import json
 import shutil
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -19,15 +18,20 @@ from get_open_file import (
     clear_folder_of_csvs,
     clear_temp_subfolders
 )
-from logger import DualLogger
+from logger import DEFAULT_LOG_RETENTION_DAYS, DualLogger
 from template_saver import TemplateSaver
 from config import load_app_config
 
 
-def run_with_logging(pipeline, log_path):
+def run_with_logging(pipeline, log_path, retention_days=None):
     original_stdout = sys.stdout
     original_stderr = sys.stderr
-    logger = DualLogger(log_path)
+    if retention_days is None:
+        try:
+            retention_days = load_app_config().log_retention_days
+        except Exception:
+            retention_days = DEFAULT_LOG_RETENTION_DAYS
+    logger = DualLogger(log_path, retention_days=retention_days)
     sys.stdout = logger
     sys.stderr = logger
 
@@ -186,23 +190,28 @@ def process_awb_file(file_index, file, processor_status, temp_dir, status_dir, c
         cached = pd.read_csv(status_file, dtype=str)
         return set(cached.loc[cached["Status_Update"] == "RU Origin", "CONNOTE_RETURN_RT"].dropna())
 
-    awb_numbers = {"saved"} if resume else get_data_from_file(file, col_name="AWB")
+    worker_temp_dir = build_step1_worker_dir(temp_dir, file_index, file_path)
+    upload_dir = worker_temp_dir / "awb" / "upload"
+    can_resume = bool(
+        resume and upload_dir.exists() and any(upload_dir.glob("*.csv"))
+    )
+
+    awb_numbers = {"saved"} if can_resume else get_data_from_file(file, col_name="AWB")
 
     if not awb_numbers:
         print(f"[STEP1][{file_path.name}] No AWB found")
         return set()
 
-    worker_temp_dir = build_step1_worker_dir(temp_dir, file_index, file_path)
     tracker_dir = worker_temp_dir / "tracker"
     merged_dir = worker_temp_dir / "merged"
 
     ensure_folder(worker_temp_dir)
     ensure_folder(tracker_dir)
     ensure_folder(merged_dir)
-    if not resume:
+    if not can_resume:
         clear_folder_of_csvs(merged_dir)
 
-    awb_upload, awb_download = make_step_dirs(worker_temp_dir, "awb", resume=resume)
+    awb_upload, awb_download = make_step_dirs(worker_temp_dir, "awb", resume=can_resume)
 
     merged_result = upload_apex(
         source_path=file_path,
@@ -211,7 +220,7 @@ def process_awb_file(file_index, file, processor_status, temp_dir, status_dir, c
         download_dir=awb_download,
         merged_dir=merged_dir,
         tracker_dir=tracker_dir,
-        resume=resume
+        resume=can_resume
     )
 
     if not merged_result:
@@ -476,20 +485,20 @@ def main(resume=False):
     # =========================
 
     print("STEP 6 : GENERATE TEMPLATE")
-    from consolidate_open import original_source, consolidate_close_folder
-    close_before = {
-        folder: set(folder.glob("CLOSE*.xlsx"))
-        for folder in {original_source(file).parent for file in files}
-    }
-    close_manifest = temp_dir / "close_outputs_before.json"
-    if resume and close_manifest.exists():
-        saved = json.loads(close_manifest.read_text(encoding="utf-8"))
-        close_before = {folder: {Path(p) for p in saved.get(str(folder), before)}
-                        for folder, before in close_before.items()}
-    else:
-        close_manifest.write_text(json.dumps({str(folder): [str(p) for p in before]
-                                             for folder, before in close_before.items()}),
-                                  encoding="utf-8")
+    from consolidate_open import (
+        add_pending_close,
+        close_files_in,
+        consolidate_run_outputs,
+        load_pending_close,
+        original_source,
+        pending_for,
+        save_pending_close,
+    )
+    pending_path = temp_dir / "close_outputs_pending.json"
+    pending_close = load_pending_close(pending_path) if resume else {}
+    if not resume:
+        save_pending_close(pending_path, {})
+    seen_close = {}
 
     files_for_template = [
         f.stem.replace(" processed_status", "")
@@ -510,9 +519,12 @@ def main(resume=False):
 
         source_file = processed_df["SOURCE_FILE"].iloc[0]
 
-        from consolidate_open import original_source
         original = original_source(source_file)
         source_dir = original.parent
+        if source_dir not in seen_close:
+            seen_close[source_dir] = close_files_in(source_dir) - pending_for(
+                pending_close, source_dir
+            )
 
         # =============================
         # READ ORIGINAL INPUT FILE
@@ -520,10 +532,6 @@ def main(resume=False):
 
         from resume_step6 import find_source
         recovery_source = find_source(Path(source_file), archive_root) if resume else Path(source_file)
-        if recovery_source.suffix.lower() == ".csv":
-            source_df = pd.read_csv(recovery_source, dtype=str)
-        else:
-            source_df = pd.read_excel(recovery_source, dtype=str)
 
         # =============================
         # RECOVER MISSING AWB
@@ -532,7 +540,7 @@ def main(resume=False):
         saver = TemplateSaver()
 
         saver.recover_missing_awb(
-            source_df=source_df,
+            source_df=recovery_source,
             output_df=processed_df,
             base_dir=source_dir
         )
@@ -554,6 +562,13 @@ def main(resume=False):
 
         month_code = saver.get_month_code(processed_df, source_dir)
 
+        processor_template.process()
+
+        now_close = close_files_in(source_dir)
+        add_pending_close(pending_close, source_dir, now_close - seen_close[source_dir])
+        seen_close[source_dir] = now_close
+        save_pending_close(pending_path, pending_close)
+
         archive_marker = Path(source_file).parent / "original_archived"
         is_batch = original != Path(source_file)
         if original.exists() and (not is_batch or not archive_marker.exists()):
@@ -563,21 +578,14 @@ def main(resume=False):
             if is_batch:
                 archive_marker.write_text("archived", encoding="utf-8")
 
-        processor_template.process()
-
         completion.write_text("completed", encoding="utf-8")
 
-    from consolidate_open import consolidate_folder, original_source
     output_folders = {original_source(file).parent for file in files}
-    for folder in sorted(output_folders):
-        consolidate_close_folder(folder, set(folder.glob("CLOSE*.xlsx")) - close_before[folder])
-        months = set()
-        for path in folder.glob("OPEN *.xlsx"):
-            match = re.fullmatch(r"OPEN ([A-Z]{3})(?: \d+)?(?:_part\d+)?", path.stem)
-            if match:
-                months.add(match[1])
-        for month in sorted(months):
-            consolidate_folder(folder, month)
+    remaining, errors = consolidate_run_outputs(output_folders, pending_close)
+    save_pending_close(pending_path, remaining)
+    if errors:
+        details = "; ".join(f"{folder}: {exc}" for folder, exc in errors)
+        raise RuntimeError(f"Consolidation failed: {details}") from errors[0][1]
 
     # Refresh seluruh populasi RT yang masih open setelah delivery selesai.
     # Tracker terpisah membuat chunk APEX dapat dilanjutkan dengan --resume.

@@ -60,7 +60,13 @@ def ingest_processed_rt(source: Path, *, python_executable: str | Path, script: 
     )
 
 
-def refresh_open_rt(cfg, base_dir: str | Path, *, resume: bool = False) -> Path | None:
+def refresh_open_rt(
+    cfg,
+    base_dir: str | Path,
+    *,
+    resume: bool = False,
+    ingest: bool = True,
+) -> Path | None:
     """Query, transform, and upsert the complete open RT population."""
     base_dir = Path(base_dir)
     work = base_dir / "temp" / "rt_db_refresh"
@@ -106,10 +112,45 @@ def refresh_open_rt(cfg, base_dir: str | Path, *, resume: bool = False) -> Path 
     finally:
         temporary.unlink(missing_ok=True)
 
-    ingest_processed_rt(
-        output,
-        python_executable=cfg.rt_ingestion_python,
-        script=cfg.rt_ingestion_script,
-    )
-    print(f"RT DB refresh selesai: {len(result):,} baris -> {output}")
+    if ingest:
+        ingest_processed_rt(
+            output,
+            python_executable=cfg.rt_ingestion_python,
+            script=cfg.rt_ingestion_script,
+        )
+        print(f"RT DB refresh selesai: {len(result):,} baris -> {output}")
+    else:
+        print(f"RT DB refresh tanpa ingest: {len(result):,} baris -> {output}")
     return output
+
+
+def main(argv=None):
+    import argparse
+
+    from config import load_app_config
+
+    parser = argparse.ArgumentParser(
+        description="Refresh populasi RT open: export AWB, query APEX, proses template."
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Lanjutkan chunk APEX yang tertahan.",
+    )
+    parser.add_argument(
+        "--no-ingest",
+        action="store_true",
+        help="Jangan panggil rt_to_parquet. Hanya tulis Excel OPEN RT REFRESH.",
+    )
+    args = parser.parse_args(argv)
+    base_dir = Path(__file__).resolve().parent
+    return refresh_open_rt(
+        load_app_config(),
+        base_dir,
+        resume=args.resume,
+        ingest=not args.no_ingest,
+    )
+
+
+if __name__ == "__main__":
+    main()

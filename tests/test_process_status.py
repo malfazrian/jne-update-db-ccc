@@ -117,6 +117,62 @@ def test_revision_comparisons_do_not_mutate_source_columns():
     assert pd.isna(result.loc[0, "CONFIRM_SHIPMENT_UNDEL"])
 
 
+def status_columns_source(**overrides):
+    values = {
+        "ORIGIN": "CGK10000",
+        "DEST": "BKS21206",
+        "TGL_ENTRY": pd.Timestamp("2026-10-29"),
+        "RECEIVING": "X",
+        "HBAG_NO": np.nan,
+        "CODING": "C01",
+        "IREG_MANIFEST": np.nan,
+        "OUTBOUND_MANIFEST": "X",
+        "HVO_NO": np.nan,
+        "INBOUND_MANIFEST": "X",
+        "PRA_RUNSHEET_NO": np.nan,
+        "MANIFEST_INBOUND_SUBAGEN_NO": np.nan,
+        "MANIFEST_TRANSIT_SUBAGEN_NO": np.nan,
+        "NO_CNOTE_FW": np.nan,
+        "HVI_NO": np.nan,
+        "CODING_STATUS_FW": "R25",
+    }
+    values.update(overrides)
+    return pd.DataFrame([values])
+
+
+def test_newcoding_keeps_claim_codes_ahead_of_fw_coding():
+    result = make_processor().add_status_columns(status_columns_source())
+
+    assert result.loc[0, "NEWCODING"] == "C01"
+
+
+def test_newcoding_still_uses_fw_coding_for_other_pod_codes():
+    result = make_processor().add_status_columns(
+        status_columns_source(CODING="P01", CODING_STATUS_FW="R25")
+    )
+
+    assert result.loc[0, "NEWCODING"] == "R25"
+
+
+@pytest.mark.parametrize(
+    ("coding", "expected"),
+    [
+        ("C01", "Claim Missing"),
+        ("C02", "Claim Damage"),
+    ],
+)
+def test_claim_coding_overrides_fw_and_un_runsheet_status(coding, expected):
+    result = make_processor().apply_revisions(
+        revision_source(
+            CODING=coding,
+            CODING_STATUS_FW="RFI",
+            **{"Status POD Update": "Rejection Return"},
+        )
+    )
+
+    assert result.loc[0, "Status_Update"] == expected
+
+
 def test_clean_columns_reorders_without_dropping_unlisted_columns():
     source = pd.DataFrame(
         columns=[

@@ -7,9 +7,11 @@ from openpyxl.styles import Font, PatternFill, Alignment
 from consolidate_open import (
     stream_merge,
     consolidate_folder,
+    consolidate_run_outputs,
     stage_inputs,
     original_source,
     value_signature,
+    xml_compatible_groups,
 )
 
 
@@ -125,6 +127,90 @@ def test_close_consolidation_preserves_history_and_splits(tmp_path):
     assert [row[0] for row in rows] == ["1", "2", "3"]
 
 
+def test_xml_groups_leave_shared_string_files_unmerged(tmp_path):
+    from zipfile import ZipFile, ZIP_DEFLATED
+    from xml.etree import ElementTree as ET
+    from consolidate_open import consolidate_close_folder
+    first, second, poisoned = (
+        tmp_path / "CLOSE 10.xlsx",
+        tmp_path / "CLOSE 11.xlsx",
+        tmp_path / "CLOSE 12.xlsx",
+    )
+    create(first, [["1", None, "one"]])
+    create(second, [["2", None, "two"]])
+    create(poisoned, [["3", None, "keep"]])
+    ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    sst = ET.Element(f"{{{ns}}}sst")
+    with ZipFile(poisoned) as zin, ZipFile(tmp_path / "poisoned.tmp", "w", ZIP_DEFLATED) as zout:
+        for name in zin.namelist():
+            data = zin.read(name)
+            if name == "xl/worksheets/sheet1.xml":
+                sheet = ET.fromstring(data)
+                for cell in sheet.findall(f".//{{{ns}}}c"):
+                    if cell.get("t") == "inlineStr":
+                        inline = cell.find(f"{{{ns}}}is")
+                        item = ET.SubElement(sst, f"{{{ns}}}si")
+                        for child in list(inline):
+                            item.append(child)
+                        cell.remove(inline)
+                        cell.set("t", "s")
+                        ET.SubElement(cell, f"{{{ns}}}v").text = str(len(sst) - 1)
+                data = ET.tostring(sheet)
+            elif name == "[Content_Types].xml":
+                types = ET.fromstring(data)
+                ET.SubElement(
+                    types,
+                    "{http://schemas.openxmlformats.org/package/2006/content-types}Override",
+                    PartName="/xl/sharedStrings.xml",
+                    ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml",
+                )
+                data = ET.tostring(types)
+            zout.writestr(name, data)
+        zout.writestr("xl/sharedStrings.xml", ET.tostring(sst))
+    (tmp_path / "poisoned.tmp").replace(poisoned)
+    groups, skipped = xml_compatible_groups([first, second, poisoned])
+    assert poisoned in [path for path, _reason in skipped]
+    before = poisoned.read_bytes()
+    outputs = consolidate_close_folder(tmp_path, [first, second, poisoned])
+    assert poisoned.exists()
+    assert poisoned.read_bytes() == before
+    assert not second.exists()
+    assert [path.name for path in outputs] == ["CLOSE 10.xlsx"]
+
+
+def test_run_outputs_merge_only_pending_close_and_continue_after_failure(tmp_path):
+    bad = tmp_path / "okt"
+    good = tmp_path / "nov"
+    bad.mkdir()
+    good.mkdir()
+    create(bad / "CLOSE 1.xlsx", [["1", None, "one"]])
+    create(bad / "CLOSE 2.xlsx", [["2", None, "two"]], header=("OTHER", "DATE", "TEXT"))
+    historical = good / "CLOSE 1.xlsx"
+    create(historical, [["old", None, "history"]])
+    before = historical.read_bytes()
+    create(good / "CLOSE 8.xlsx", [["8", None, "a"]])
+    create(good / "CLOSE 9.xlsx", [["9", None, "b"]])
+    create(good / "OPEN NOV.xlsx", [["n1", None, "open"]])
+    create(good / "OPEN NOV 1.xlsx", [["n2", None, "open2"]])
+    remaining, errors = consolidate_run_outputs(
+        [bad, good],
+        pending_close={
+            bad: set(bad.glob("CLOSE*.xlsx")),
+            good: {good / "CLOSE 8.xlsx", good / "CLOSE 9.xlsx"},
+        },
+    )
+    assert len(errors) == 1
+    assert errors[0][0] == bad
+    assert remaining[bad] == {bad / "CLOSE 1.xlsx", bad / "CLOSE 2.xlsx"}
+    assert good not in remaining
+    assert historical.read_bytes() == before
+    assert not (good / "CLOSE 9.xlsx").exists()
+    assert not (good / "OPEN NOV 1.xlsx").exists()
+    assert (good / "OPEN NOV.xlsx").exists()
+    assert (bad / "CLOSE 1.xlsx").exists()
+    assert (bad / "CLOSE 2.xlsx").exists()
+
+
 def test_close_schema_mismatch_leaves_sources_intact(tmp_path):
     from consolidate_open import consolidate_close_folder
     a, b = tmp_path / "CLOSE 1.xlsx", tmp_path / "CLOSE 2.xlsx"
@@ -213,6 +299,9 @@ def test_pipeline_processes_original_file_and_consolidates(monkeypatch, tmp_path
     month.mkdir()
     source = month / "OPEN SEP.xlsx"
     create(source, [[str(i), None, "text"] for i in range(5)])
+    historical_close = month / "CLOSE 1.xlsx"
+    create(historical_close, [["old", None, "history"]])
+    historical_bytes = historical_close.read_bytes()
     monkeypatch.setattr(pipeline, "__file__", str(tmp_path / "update_db.py"))
     monkeypatch.setattr("consolidate_open.INPUT_BATCH_ROWS", 2)
     def forbidden_staging(*args, **kwargs):
@@ -253,8 +342,9 @@ def test_pipeline_processes_original_file_and_consolidates(monkeypatch, tmp_path
     assert with_source.active.max_row == 6
     with_source.close()
     assert len(list((tmp_path / "data" / "archive").rglob("OPEN SEP_*.xlsx"))) == 1
-    close_outputs = list(month.glob("CLOSE*.xlsx"))
-    assert len(close_outputs) == 1
-    wb = load_workbook(close_outputs[0])
+    close_outputs = {p.name: p for p in month.glob("CLOSE*.xlsx")}
+    assert set(close_outputs) == {"CLOSE 1.xlsx", "CLOSE 2.xlsx"}
+    assert historical_close.read_bytes() == historical_bytes
+    wb = load_workbook(close_outputs["CLOSE 2.xlsx"])
     assert wb.active.max_row == 6
     wb.close()

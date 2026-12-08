@@ -4,6 +4,23 @@ import numpy as np
 from typing import Optional
 from parse_dates import normalize_all_dates
 
+CLAIM_CODING_STATUS = {
+    "C01": "Claim Missing",
+    "C02": "Claim Damage",
+}
+
+
+def apply_claim_coding_status(coding: pd.Series, status: pd.Series) -> pd.Series:
+    """Keep C01/C02 as Claim Missing / Claim Damage after FW and RT revisions."""
+    result = status.copy()
+    coding_text = coding.astype("string")
+    if not coding_text.index.equals(result.index):
+        coding_text = coding_text.reindex(result.index)
+    for code, claim_status in CLAIM_CODING_STATUS.items():
+        result = result.mask(coding_text.eq(code).fillna(False), claim_status)
+    return result
+
+
 class StatusProcessor:
     def __init__(self, status_pod_df: Optional[pd.DataFrame] = None, status_pod_excel_path: Optional[str] = None):
         """
@@ -167,10 +184,13 @@ class StatusProcessor:
             default=df["Status Receiving"]
         )
 
+        coding = df["CODING"]
+        fw_coding = df["CODING_STATUS_FW"]
+        claim_coding = coding.astype("string").isin(CLAIM_CODING_STATUS)
         df["NEWCODING"] = np.where(
-            df["CODING_STATUS_FW"].notna(),
-            df["CODING_STATUS_FW"],
-            df["CODING"]
+            claim_coding,
+            coding,
+            np.where(fw_coding.notna(), fw_coding, coding),
         )
 
         return df
@@ -319,6 +339,9 @@ class StatusProcessor:
             on_forward & ~(df["INBOUND_MANIFEST"].isna() & df["TRANSIT_MANIFEST_DATE"].notna()),
             "On Forward Destination (Uninbound)",
         )
+
+        if "CODING" in df.columns:
+            status = apply_claim_coding_status(df["CODING"], status)
 
         df["Status_Update"] = status
         return df

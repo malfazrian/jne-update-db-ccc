@@ -9,6 +9,7 @@ from template_saver import (
     DATE_NUMBER_FORMATS, DEFAULT_DATETIME_FORMAT
 )
 from parse_dates import normalize_all_dates, try_parse_column
+from process_status import apply_claim_coding_status
 
 class TemplateProcessor:
     MAX_RT_JOIN_ROWS = 10_000_000
@@ -361,6 +362,10 @@ class TemplateProcessor:
             awb["Status RT"],
             awb["STATUS_POD_UPDATE"]
         )
+        if "CODING" in awb.columns:
+            awb["Update Status by RT"] = apply_claim_coding_status(
+                awb["CODING"], awb["Update Status by RT"]
+            )
 
         awb = awb.merge(
             posisi[["Status", "Posisi after RT", "Posisi after RT2"]],
@@ -463,6 +468,10 @@ class TemplateProcessor:
 
         awb["STATUS_POD_UPDATE"] = awb["Status_Update2"]
         awb.loc[mask_bca, "STATUS_POD_UPDATE"] = "BCA Hold WH"
+        if "CODING" in awb.columns:
+            awb["STATUS_POD_UPDATE"] = apply_claim_coding_status(
+                awb["CODING"], awb["STATUS_POD_UPDATE"]
+            )
 
         return awb
 

@@ -7,6 +7,7 @@ from selenium.common.exceptions import NoSuchElementException
 
 from apex_ops import (
     LoginError,
+    PendingReportError,
     click_download_link,
     is_quota_message,
     is_server_unhealthy,
@@ -19,7 +20,7 @@ from apex_query import (
     upload_with_quota_wait,
 )
 from apex_ops import UPLOAD_OK, UPLOAD_QUOTA, UPLOAD_FAIL
-from file_ops import get_tracker_value, update_tracker
+from file_ops import get_base_filename, get_tracker_value, is_already_done, update_tracker
 
 
 @pytest.mark.parametrize("failure", ["stale", "timeout", "api", "empty", "upload"])
@@ -46,7 +47,7 @@ def test_flow_reuploads_with_new_name(monkeypatch, tmp_path, failure):
         uploads.append(file.name)
         return (q.UPLOAD_FAIL if failure == "upload" and len(uploads) == 1 else q.UPLOAD_OK, "")
     monkeypatch.setattr(q, "upload_with_quota_wait", send)
-    def harvest(driver, host, file, tracker_path, download_dir):
+    def harvest(driver, host, file, tracker_path, download_dir, **kwargs):
         harvests.append(file.name)
         if len(harvests) == 1 and failure != "upload":
             if failure == "empty":
@@ -73,8 +74,43 @@ def test_retry_limit_and_partial_folder_survive_rename(tmp_path):
     for _ in range(q.MAX_FILE_RETRIES):
         file = q.prepare_reupload(file, tracker, counts)
         assert q.get_partial_download_dir(tmp_path / "downloads", file) == partial
-    with pytest.raises(RuntimeError, match="retry exhausted"):
-        q.prepare_reupload(file, tracker, counts)
+    file = q.prepare_reupload(file, tracker, counts)
+    assert counts[get_base_filename("chunk_123.csv")] == 1
+    assert q.get_partial_download_dir(tmp_path / "downloads", file) == partial
+
+
+def test_pending_report_keeps_waiting_without_rename(monkeypatch, tmp_path):
+    import apex_query as q
+    from types import SimpleNamespace
+    source = tmp_path / "source.csv"
+    source.write_text("AWB\n123\n", encoding="utf-8")
+    upload = tmp_path / "upload"
+    downloads = tmp_path / "downloads"
+    tracker = tmp_path / "tracker"
+    monkeypatch.setattr(q, "load_app_config", lambda: SimpleNamespace(
+        apex_hosts=["ccc02"], apex_username="test", apex_password="test"))
+    monkeypatch.setattr(q, "extract_awb_from_csv", lambda _: {"123"})
+    def split(*args, **kwargs):
+        (upload / "chunk_123.csv").write_text("'123\n", encoding="utf-8")
+    monkeypatch.setattr(q, "split_csv_file", split)
+    monkeypatch.setattr(q, "start_driver", lambda **kw: SimpleNamespace(quit=lambda: None))
+    monkeypatch.setattr(q, "login_to_apex", lambda *a, **kw: None)
+    monkeypatch.setattr(q.time, "sleep", lambda _: None)
+    uploads, harvests = [], []
+    monkeypatch.setattr(q, "upload_with_quota_wait", lambda driver, file:
+                        (uploads.append(file.name) or q.UPLOAD_OK, ""))
+    def harvest(driver, host, file, tracker_path, download_dir, **kwargs):
+        harvests.append(file.name)
+        if len(harvests) == 1:
+            raise PendingReportError("masih diproses")
+        update_tracker(tracker_path, file.name, downloaded=True)
+        return True
+    monkeypatch.setattr(q, "_harvest_report", harvest)
+    monkeypatch.setattr(q, "merge_csv_files", lambda *a, **kw: "result.csv")
+    assert q.upload_apex(source, upload_dir=upload, download_dir=downloads,
+                         tracker_dir=tracker, merged_dir=tmp_path / "merged") == "result.csv"
+    assert uploads == ["chunk_123.csv"]
+    assert harvests == ["chunk_123.csv", "chunk_123.csv"]
 
 
 class FakeElement:
@@ -258,6 +294,22 @@ def test_tracker_remembers_upload_host_and_harvests_only_its_files(tmp_path):
     assert files_uploaded_to_host(upload_dir, tracker_path, "ccc02") == [second]
 
 
+def test_retry_suffix_still_counts_as_uploaded_for_waiting_reports(tmp_path):
+    upload_dir = tmp_path / "upload"
+    upload_dir.mkdir()
+    tracker_path = tmp_path / "status_tracker.csv"
+    waiting = upload_dir / "chunk 1_111a.csv"
+    waiting.write_text("'123\n", encoding="utf-8")
+    update_tracker(
+        tracker_path, "chunk 1_111.csv", uploaded=True,
+        uploaded_host="ccc01", downloaded=False
+    )
+
+    assert is_already_done(tracker_path, waiting.name, "uploaded")
+    assert pending_files(upload_dir, tracker_path, "downloaded") == [waiting]
+    assert files_uploaded_to_host(upload_dir, tracker_path, "ccc01") == [waiting]
+
+
 def test_downloaded_files_are_not_uploaded_or_harvested_again(tmp_path):
     upload_dir = tmp_path / "upload"
     upload_dir.mkdir()
@@ -287,3 +339,299 @@ def test_downloaded_files_are_not_uploaded_or_harvested_again(tmp_path):
         uploaded_host="ccc02", downloaded=True
     )
     assert all_input_files_downloaded(upload_dir, tracker_path)
+
+
+def test_harvest_abandons_unhealthy_host_and_uploads_elsewhere(monkeypatch, tmp_path):
+    import apex_query as q
+    from types import SimpleNamespace
+
+    source = tmp_path / "source.csv"
+    source.write_text("AWB\n1\n2\n3\n4\n5\n6\n", encoding="utf-8")
+    upload = tmp_path / "upload"
+    downloads = tmp_path / "downloads"
+    tracker = tmp_path / "tracker"
+    monkeypatch.setattr(q, "load_app_config", lambda: SimpleNamespace(
+        apex_hosts=["ccc03", "ccc04"], apex_username="test", apex_password="test"))
+    monkeypatch.setattr(q, "extract_awb_from_csv", lambda _: {str(i) for i in range(1, 7)})
+
+    def split(*args, **kwargs):
+        for i in range(1, 7):
+            (upload / f"chunk_{i}.csv").write_text(f"'{i}\n", encoding="utf-8")
+
+    monkeypatch.setattr(q, "split_csv_file", split)
+    monkeypatch.setattr(q, "start_driver", lambda **kw: SimpleNamespace(quit=lambda: None))
+    monkeypatch.setattr(q.time, "sleep", lambda _: None)
+
+    current = {"host": None}
+    uploads, harvests = [], []
+
+    def login(driver, url, **kw):
+        current["host"] = "ccc03" if "ccc03" in url else "ccc04"
+
+    monkeypatch.setattr(q, "login_to_apex", login)
+    monkeypatch.setattr(
+        q, "upload_with_quota_wait",
+        lambda driver, file: (uploads.append((current["host"], file.name)) or q.UPLOAD_OK, ""),
+    )
+
+    def harvest(driver, host, file, tracker_path, download_dir, **kwargs):
+        harvests.append((host, file.name))
+        if host == "ccc03":
+            raise q.HostApiError("Error API 500")
+        update_tracker(tracker_path, file.name, downloaded=True)
+        return True
+
+    monkeypatch.setattr(q, "_harvest_report", harvest)
+    monkeypatch.setattr(q, "merge_csv_files", lambda *a, **kw: "result.csv")
+
+    assert q.upload_apex(
+        source, upload_dir=upload, download_dir=downloads,
+        tracker_dir=tracker, merged_dir=tmp_path / "merged",
+    ) == "result.csv"
+
+    ccc03_harvests = [name for host, name in harvests if host == "ccc03"]
+    ccc04_harvests = [name for host, name in harvests if host == "ccc04"]
+    assert ccc03_harvests == [f"chunk_{i}.csv" for i in range(1, q.MIN_HEALTH_SAMPLE + 1)]
+    assert ccc04_harvests
+    assert any(host == "ccc04" for host, _ in uploads)
+
+
+def test_harvest_marks_small_host_unhealthy_when_all_files_500(monkeypatch, tmp_path):
+    import apex_query as q
+    from types import SimpleNamespace
+
+    source = tmp_path / "source.csv"
+    source.write_text("AWB\n1\n2\n", encoding="utf-8")
+    upload = tmp_path / "upload"
+    downloads = tmp_path / "downloads"
+    tracker = tmp_path / "tracker"
+    monkeypatch.setattr(q, "load_app_config", lambda: SimpleNamespace(
+        apex_hosts=["ccc03", "ccc04"], apex_username="test", apex_password="test"))
+    monkeypatch.setattr(q, "extract_awb_from_csv", lambda _: {"1", "2"})
+
+    def split(*args, **kwargs):
+        (upload / "chunk_1.csv").write_text("'1\n", encoding="utf-8")
+        (upload / "chunk_2.csv").write_text("'2\n", encoding="utf-8")
+
+    monkeypatch.setattr(q, "split_csv_file", split)
+    monkeypatch.setattr(q, "start_driver", lambda **kw: SimpleNamespace(quit=lambda: None))
+    monkeypatch.setattr(q.time, "sleep", lambda _: None)
+
+    current = {"host": None}
+    uploads, harvests = [], []
+
+    def login(driver, url, **kw):
+        current["host"] = "ccc03" if "ccc03" in url else "ccc04"
+
+    monkeypatch.setattr(q, "login_to_apex", login)
+    monkeypatch.setattr(
+        q, "upload_with_quota_wait",
+        lambda driver, file: (uploads.append((current["host"], file.name)) or q.UPLOAD_OK, ""),
+    )
+
+    def harvest(driver, host, file, tracker_path, download_dir, **kwargs):
+        harvests.append((host, file.name))
+        if host == "ccc03":
+            raise q.HostApiError("Error API 500")
+        update_tracker(tracker_path, file.name, downloaded=True)
+        return True
+
+    monkeypatch.setattr(q, "_harvest_report", harvest)
+    monkeypatch.setattr(q, "merge_csv_files", lambda *a, **kw: "result.csv")
+
+    assert q.upload_apex(
+        source, upload_dir=upload, download_dir=downloads,
+        tracker_dir=tracker, merged_dir=tmp_path / "merged",
+    ) == "result.csv"
+
+    assert [host for host, _ in harvests if host == "ccc03"] == ["ccc03", "ccc03"]
+    assert any(host == "ccc04" for host, _ in uploads)
+    assert any(host == "ccc04" for host, _ in harvests)
+
+
+def test_quota_full_host_accepts_upload_after_harvest(monkeypatch, tmp_path):
+    import apex_query as q
+    from types import SimpleNamespace
+
+    source = tmp_path / "source.csv"
+    source.write_text("AWB\n1\n2\n3\n", encoding="utf-8")
+    upload = tmp_path / "upload"
+    downloads = tmp_path / "downloads"
+    tracker = tmp_path / "tracker"
+    monkeypatch.setattr(q, "load_app_config", lambda: SimpleNamespace(
+        apex_hosts=["ccc02"], apex_username="test", apex_password="test"))
+    monkeypatch.setattr(q, "extract_awb_from_csv", lambda _: {"1", "2", "3"})
+
+    def split(*args, **kwargs):
+        for i in range(1, 4):
+            (upload / f"chunk_{i}.csv").write_text(f"'{i}\n", encoding="utf-8")
+
+    monkeypatch.setattr(q, "split_csv_file", split)
+    monkeypatch.setattr(q, "start_driver", lambda **kw: SimpleNamespace(quit=lambda: None))
+    monkeypatch.setattr(q, "login_to_apex", lambda *a, **kw: None)
+    monkeypatch.setattr(q.time, "sleep", lambda _: None)
+
+    in_flight = {"count": 0}
+    uploads = []
+
+    def send(driver, file, **kwargs):
+        uploads.append(file.name)
+        if in_flight["count"] >= 1:
+            return (q.UPLOAD_QUOTA, "ORA-20900")
+        in_flight["count"] += 1
+        return (q.UPLOAD_OK, "")
+
+    monkeypatch.setattr(q, "upload_with_quota_wait", send)
+
+    def harvest(driver, host, file, tracker_path, download_dir, **kwargs):
+        update_tracker(tracker_path, file.name, downloaded=True)
+        in_flight["count"] = max(0, in_flight["count"] - 1)
+        return True
+
+    monkeypatch.setattr(q, "_harvest_report", harvest)
+    monkeypatch.setattr(q, "merge_csv_files", lambda *a, **kw: "result.csv")
+
+    assert q.upload_apex(
+        source, upload_dir=upload, download_dir=downloads,
+        tracker_dir=tracker, merged_dir=tmp_path / "merged",
+    ) == "result.csv"
+    assert uploads == ["chunk_1.csv", "chunk_2.csv", "chunk_2.csv", "chunk_3.csv", "chunk_3.csv"]
+
+
+def test_quota_full_moves_to_next_healthy_host_before_harvest(monkeypatch, tmp_path):
+    import apex_query as q
+    from types import SimpleNamespace
+
+    source = tmp_path / "source.csv"
+    source.write_text("AWB\n1\n2\n3\n", encoding="utf-8")
+    upload = tmp_path / "upload"
+    downloads = tmp_path / "downloads"
+    tracker = tmp_path / "tracker"
+    monkeypatch.setattr(q, "load_app_config", lambda: SimpleNamespace(
+        apex_hosts=["ccc02", "ccc04"], apex_username="test", apex_password="test"))
+    monkeypatch.setattr(q, "extract_awb_from_csv", lambda _: {"1", "2", "3"})
+
+    def split(*args, **kwargs):
+        for i in range(1, 4):
+            (upload / f"chunk_{i}.csv").write_text(f"'{i}\n", encoding="utf-8")
+
+    monkeypatch.setattr(q, "split_csv_file", split)
+    monkeypatch.setattr(q, "start_driver", lambda **kw: SimpleNamespace(quit=lambda: None))
+    monkeypatch.setattr(q.time, "sleep", lambda _: None)
+
+    current = {"host": None}
+    events, ccc02_slots = [], {"n": 0}
+
+    def login(driver, url, **kw):
+        current["host"] = "ccc02" if "ccc02" in url else "ccc04"
+
+    monkeypatch.setattr(q, "login_to_apex", login)
+
+    def send(driver, file, **kwargs):
+        host = current["host"]
+        if host == "ccc02" and ccc02_slots["n"] >= 1:
+            events.append(("quota", host, file.name))
+            return (q.UPLOAD_QUOTA, "ORA-20900")
+        if host == "ccc02":
+            ccc02_slots["n"] += 1
+        events.append(("upload", host, file.name))
+        return (q.UPLOAD_OK, "")
+
+    monkeypatch.setattr(q, "upload_with_quota_wait", send)
+
+    def harvest(driver, host, file, tracker_path, download_dir, **kwargs):
+        events.append(("harvest", host, file.name))
+        update_tracker(tracker_path, file.name, downloaded=True)
+        if host == "ccc02":
+            ccc02_slots["n"] = max(0, ccc02_slots["n"] - 1)
+        return True
+
+    monkeypatch.setattr(q, "_harvest_report", harvest)
+    monkeypatch.setattr(q, "merge_csv_files", lambda *a, **kw: "result.csv")
+
+    assert q.upload_apex(
+        source, upload_dir=upload, download_dir=downloads,
+        tracker_dir=tracker, merged_dir=tmp_path / "merged",
+    ) == "result.csv"
+
+    first_harvest = next(i for i, ev in enumerate(events) if ev[0] == "harvest")
+    before = events[:first_harvest]
+    assert ("upload", "ccc02", "chunk_1.csv") in before
+    assert ("quota", "ccc02", "chunk_2.csv") in before
+    assert ("upload", "ccc04", "chunk_2.csv") in before
+    assert ("upload", "ccc04", "chunk_3.csv") in before
+    assert all(ev[0] != "harvest" for ev in before)
+
+
+def test_on_process_host_does_not_block_500_failover(monkeypatch, tmp_path):
+    import apex_query as q
+    from types import SimpleNamespace
+
+    source = tmp_path / "source.csv"
+    source.write_text("AWB\n1\n2\n3\n4\n5\n6\n", encoding="utf-8")
+    upload = tmp_path / "upload"
+    downloads = tmp_path / "downloads"
+    tracker = tmp_path / "tracker"
+    monkeypatch.setattr(q, "load_app_config", lambda: SimpleNamespace(
+        apex_hosts=["ccc02", "ccc03", "ccc04"], apex_username="test", apex_password="test"))
+    monkeypatch.setattr(q, "extract_awb_from_csv", lambda _: {str(i) for i in range(1, 7)})
+
+    def split(*args, **kwargs):
+        for i in range(1, 7):
+            (upload / f"chunk_{i}.csv").write_text(f"'{i}\n", encoding="utf-8")
+
+    monkeypatch.setattr(q, "split_csv_file", split)
+    monkeypatch.setattr(q, "start_driver", lambda **kw: SimpleNamespace(quit=lambda: None))
+    monkeypatch.setattr(q.time, "sleep", lambda _: None)
+
+    current = {"host": None}
+    uploads, harvests = [], []
+    ccc02_slots = {"n": 0}
+
+    def login(driver, url, **kw):
+        current["host"] = "ccc02" if "ccc02" in url else "ccc03" if "ccc03" in url else "ccc04"
+
+    monkeypatch.setattr(q, "login_to_apex", login)
+
+    def send(driver, file, **kwargs):
+        host = current["host"]
+        uploads.append((host, file.name))
+        if host == "ccc02" and ccc02_slots["n"] >= 1:
+            return (q.UPLOAD_QUOTA, "ORA-20900")
+        if host == "ccc02":
+            ccc02_slots["n"] += 1
+        return (q.UPLOAD_OK, "")
+
+    monkeypatch.setattr(q, "upload_with_quota_wait", send)
+
+    def harvest(driver, host, file, tracker_path, download_dir, **kwargs):
+        harvests.append((host, file.name))
+        if host == "ccc02":
+            if any(h == "ccc04" for h, _ in harvests):
+                update_tracker(tracker_path, file.name, downloaded=True)
+                ccc02_slots["n"] = max(0, ccc02_slots["n"] - 1)
+                return True
+            raise PendingReportError("On Process")
+        if host == "ccc03":
+            raise q.HostApiError("Error API 500")
+        update_tracker(tracker_path, file.name, downloaded=True)
+        return True
+
+    monkeypatch.setattr(q, "_harvest_report", harvest)
+    monkeypatch.setattr(q, "merge_csv_files", lambda *a, **kw: "result.csv")
+
+    assert q.upload_apex(
+        source, upload_dir=upload, download_dir=downloads,
+        tracker_dir=tracker, merged_dir=tmp_path / "merged",
+    ) == "result.csv"
+
+    assert harvests[0][0] == "ccc02"
+    assert any(host == "ccc03" for host, _ in harvests)
+    assert any(host == "ccc04" for host, _ in harvests)
+    assert any(host == "ccc04" for host, _ in uploads)
+    first_ccc04 = next(i for i, (host, _) in enumerate(harvests) if host == "ccc04")
+    ccc02_after_failover = next(
+        i for i, (host, _) in enumerate(harvests)
+        if host == "ccc02" and i > first_ccc04
+    )
+    assert first_ccc04 < ccc02_after_failover

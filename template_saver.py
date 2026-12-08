@@ -1,9 +1,13 @@
 import os
 import re
-import pandas as pd
-from openpyxl import Workbook
-from openpyxl.cell import WriteOnlyCell
+from contextlib import contextmanager
 from datetime import datetime
+from pathlib import Path
+
+import pandas as pd
+from openpyxl import Workbook, load_workbook
+from openpyxl.cell import WriteOnlyCell
+
 from parse_dates import normalize_all_dates
 
 EXCEL_MAX_ROWS = 1048576
@@ -21,6 +25,8 @@ DATE_NUMBER_FORMATS = {
 
 # Dipakai kolom datetime yang tidak disebut di atas (kolom jam kejadian).
 DEFAULT_DATETIME_FORMAT = "m/d/yy h:mm"
+
+SOURCE_ROW_CHUNK = 10_000
 
 
 def excel_date_format(column_name) -> str:
@@ -80,6 +86,101 @@ def save_excel_without_formulas(df, path, **kwargs):
         fix_formula_cells_in_sheet(writer.book.active, df)
 
 
+def source_is_path(source) -> bool:
+    return isinstance(source, (str, os.PathLike))
+
+
+def _awb_column_index(headers) -> int:
+    lowered = [
+        str(header).lower().strip() if header is not None else ""
+        for header in headers
+    ]
+    try:
+        return lowered.index("awb")
+    except ValueError:
+        raise KeyError("AWB")
+
+
+def _row_values(row, width):
+    values = list(row[:width]) if row is not None else []
+    if len(values) < width:
+        values.extend([None] * (width - len(values)))
+    return values
+
+
+@contextmanager
+def _iter_xlsx_rows(path):
+    workbook = load_workbook(
+        path, read_only=True, data_only=True, keep_links=False
+    )
+    try:
+        sheet = workbook.worksheets[0]
+        if hasattr(sheet, "reset_dimensions"):
+            sheet.reset_dimensions()
+        rows = sheet.iter_rows(values_only=True)
+        try:
+            header = next(rows)
+        except StopIteration as exc:
+            raise ValueError(f"Empty workbook: {path}") from exc
+        headers = ["" if cell is None else str(cell) for cell in header]
+        yield headers, rows
+    finally:
+        workbook.close()
+
+
+def load_source_awb_set(path, normalize) -> set:
+    """AWB values only. Does not materialize the rest of the workbook."""
+    path = Path(path)
+    print(f"Reading source AWB only: {path}")
+    if path.suffix.lower() == ".csv":
+        sample = pd.read_csv(path, nrows=0)
+        column = sample.columns[_awb_column_index(sample.columns)]
+        series = pd.read_csv(path, usecols=[column], dtype=str)[column]
+        return {awb for awb in (normalize(value) for value in series.dropna()) if awb}
+
+    awbs = set()
+    with _iter_xlsx_rows(path) as (headers, rows):
+        awb_idx = _awb_column_index(headers)
+        for row in rows:
+            if row is None or awb_idx >= len(row):
+                continue
+            awb = normalize(row[awb_idx])
+            if awb:
+                awbs.add(awb)
+    return awbs
+
+
+def load_source_rows_for_awbs(path, missing_awbs, normalize) -> pd.DataFrame:
+    """Full source rows for the given AWB set, streamed in bounded chunks."""
+    path = Path(path)
+    missing_awbs = set(missing_awbs)
+    if not missing_awbs:
+        return pd.DataFrame()
+
+    print(f"Loading {len(missing_awbs)} missing AWB row(s) from source (streaming)")
+    if path.suffix.lower() == ".csv":
+        parts = []
+        for chunk in pd.read_csv(path, dtype=str, chunksize=SOURCE_ROW_CHUNK):
+            column = chunk.columns[_awb_column_index(chunk.columns)]
+            matched = chunk.loc[chunk[column].map(normalize).isin(missing_awbs)]
+            if not matched.empty:
+                parts.append(matched)
+        if not parts:
+            return pd.DataFrame()
+        return pd.concat(parts, ignore_index=True)
+
+    records = []
+    with _iter_xlsx_rows(path) as (headers, rows):
+        width = len(headers)
+        awb_idx = _awb_column_index(headers)
+        for row in rows:
+            values = _row_values(row, width)
+            awb = normalize(values[awb_idx])
+            if awb in missing_awbs:
+                records.append(values)
+    return pd.DataFrame(records, columns=headers)
+
+
 class TemplateSaver:
     CLOSE_STATUSES = {'Success', 'Return Shipper'}
 
@@ -107,34 +208,28 @@ class TemplateSaver:
         if df.empty or "AWB" not in df.columns:
             return df.copy(), 0
 
-        work = df.copy()
-        work["_AWB_DEDUP_KEY"] = cls.normalize_awb_series(work["AWB"])
-        work["_AWB_ORIGINAL_ORDER"] = range(len(work))
-
-        if status_column and status_column in work.columns:
-            work["_AWB_CLOSE_PRIORITY"] = work[status_column].isin(cls.CLOSE_STATUSES).astype(int)
-            work = work.sort_values(
-                ["_AWB_CLOSE_PRIORITY", "_AWB_ORIGINAL_ORDER"],
+        keys = cls.normalize_awb_series(df["AWB"])
+        if status_column and status_column in df.columns:
+            ranked = pd.DataFrame({
+                "key": keys,
+                "close": df[status_column].isin(cls.CLOSE_STATUSES).astype("int8"),
+                "order": range(len(df)),
+            })
+            ranked = ranked.sort_values(
+                ["close", "order"],
                 ascending=[False, True],
                 kind="mergesort",
             )
+            duplicate = ranked["key"].ne("") & ranked["key"].duplicated(keep="first")
+            keep = pd.Series(True, index=df.index)
+            keep.loc[ranked.index[duplicate]] = False
+        else:
+            keep = ~(keys.ne("") & keys.duplicated(keep="first"))
 
-        duplicate_mask = (
-            work["_AWB_DEDUP_KEY"].ne("")
-            & work["_AWB_DEDUP_KEY"].duplicated(keep="first")
-        )
-        removed_count = int(duplicate_mask.sum())
-
-        work = work.loc[~duplicate_mask].sort_values("_AWB_ORIGINAL_ORDER", kind="mergesort")
-
-        helper_cols = [
-            "_AWB_DEDUP_KEY",
-            "_AWB_ORIGINAL_ORDER",
-            "_AWB_CLOSE_PRIORITY",
-        ]
-        work = work.drop(columns=[col for col in helper_cols if col in work.columns])
-
-        return work, removed_count
+        removed_count = int((~keep).sum())
+        if removed_count == 0:
+            return df, 0
+        return df.loc[keep], removed_count
 
     def get_next_open_filename(self, base_dir, month_code, ext):
 
@@ -398,17 +493,25 @@ class TemplateSaver:
                 remaining_df = remaining_df.iloc[EXCEL_MAX_DATA_ROWS:]
 
     def recover_missing_awb(self, source_df, output_df, base_dir):
+        """Write OPEN *_RECOVERY.xlsx for AWBs present in source but not output.
 
+        ``source_df`` may be a DataFrame (tests) or a path to the original
+        xlsx/csv. Paths stream the AWB column first so a million-row source
+        is not loaded as a full object array.
+        """
         ext = ".xlsx"
 
         month_code = self.get_month_code(output_df, base_dir)
 
-        # pastikan AWB string bersih
-        source_df["AWB"] = self.normalize_awb_series(source_df["AWB"])
         output_df["AWB"] = self.normalize_awb_series(output_df["AWB"])
-
-        input_awb = {awb for awb in source_df["AWB"].dropna() if awb}
         output_awb = {awb for awb in output_df["AWB"].dropna() if awb}
+
+        if source_is_path(source_df):
+            source_path = Path(source_df)
+            input_awb = load_source_awb_set(source_path, self.normalize_awb_value)
+        else:
+            source_df["AWB"] = self.normalize_awb_series(source_df["AWB"])
+            input_awb = {awb for awb in source_df["AWB"].dropna() if awb}
 
         print(f"Input AWB count: {len(input_awb)}")
         print(f"Output AWB count: {len(output_awb)}")
@@ -421,15 +524,19 @@ class TemplateSaver:
 
         print(f"WARNING: {len(missing_awb)} AWB missing from output")
 
-        # ambil seluruh kolom dari source
-        missing_rows = source_df[source_df["AWB"].isin(missing_awb)].copy()
+        if source_is_path(source_df):
+            missing_rows = load_source_rows_for_awbs(
+                Path(source_df), missing_awb, self.normalize_awb_value
+            )
+            if missing_rows.empty:
+                print("No missing AWB rows found in source after scan")
+                return
+            awb_col = missing_rows.columns[_awb_column_index(missing_rows.columns)]
+            missing_rows[awb_col] = self.normalize_awb_series(missing_rows[awb_col])
+        else:
+            missing_rows = source_df[source_df["AWB"].isin(missing_awb)].copy()
 
-        # =========================
-        # FIX DATE COLUMN TYPES
-        # =========================
         missing_rows = normalize_all_dates(missing_rows)
-
-        # =========================
 
         recovery_path = os.path.join(
             base_dir,

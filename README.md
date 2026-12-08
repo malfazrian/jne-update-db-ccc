@@ -119,7 +119,7 @@ copy config.example.json config.json
 - reference files (`table_reference`, `status_pod_excel_path`, `posisi_file`, `hub_file`)
 - input discovery path (`input_base_path`)
 - APEX credentials (`apex_username`, `apex_password`)
-- optional runtime settings (chunk size, workers, archive retention, headless mode)
+- optional runtime settings (chunk size, workers, archive retention, headless mode, APEX wait minutes)
 
 Environment variables can override any config value at runtime (see Configuration section).
 
@@ -141,6 +141,8 @@ Notes:
 
 - `run_update_db.bat` uses `BOT_PYTHON_EXE` when set, otherwise falls back to `python`.
 - Script writes logs to `temp/tracker/log.txt`.
+- On each run start, log entries older than `log_retention_days` (default 7) are removed.
+- To prune without starting a pipeline run: `python logger.py` (optional path and days: `python logger.py temp\tracker\log.txt 7`).
 
 ## Configuration points
 
@@ -162,11 +164,19 @@ Supported environment variables:
 - `BOT_CHUNK_SIZE`
 - `BOT_STEP1_MAX_WORKERS`
 - `BOT_ARCHIVE_RETENTION_DAYS`
+- `BOT_LOG_RETENTION_DAYS`
 - `BOT_APEX_HOSTS` (comma-separated, example: `ccc01,ccc02,ccc03,ccc04`)
 - `BOT_APEX_USERNAME`
 - `BOT_APEX_PASSWORD`
 - `BOT_APEX_HEADLESS` (`true`/`false`)
+- `BOT_APEX_MAX_REPORT_AGE_MINUTES` (umur report di kolom Created Date APEX sebelum di-upload ulang; default 75)
+- `BOT_APEX_PER_FILE_DOWNLOAD_TIMEOUT_MINUTES` (batas tunggu panen per file sejak harvest dimulai; default 60)
 - `BOT_PYTHON_EXE` (used by `run_update_db.bat`)
+
+Optional JSON keys for the same APEX wait limits:
+
+- `apex_max_report_age_minutes`
+- `apex_per_file_download_timeout_minutes`
 
 ## Output artifacts
 

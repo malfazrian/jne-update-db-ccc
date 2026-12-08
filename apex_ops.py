@@ -11,6 +11,7 @@ from selenium.webdriver.common.keys import Keys
 from selenium.common.exceptions import NoSuchElementException, StaleElementReferenceException, TimeoutException
 from pathlib import Path
 from config import load_app_config
+from file_ops import get_base_filename
 
 def start_driver(download_dir: str, headless: bool | None = None):
     options = webdriver.ChromeOptions()
@@ -220,6 +221,29 @@ class StaleReportError(Exception):
     """
 
 
+class PendingReportError(Exception):
+    """Report ada di host tapi belum bisa diunduh.
+
+    Dipakai hanya kalau pemanggil ingin melepas giliran panen tanpa
+    melepaskan kepemilikan. On Process dan Error On Push tetap ditunggu
+    sampai basi atau deadline. Hanya API 500/502 yang memakai HostApiError.
+    """
+
+
+class HostApiError(Exception):
+    """Report di host ini Error API 500/502 tanpa link download.
+
+    Itu kegagalan host, bukan antrian. File di-upload ulang segera. Error
+    On Push dihitung masih diproses, sama seperti On Process.
+    """
+
+
+def is_hard_api_error(error_text: str) -> bool:
+    """True hanya untuk Error API 500/502. On Push dan teks lain bukan ini."""
+    text = (error_text or "").upper()
+    return "500" in text or "502" in text
+
+
 _MONTHS = {
     "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
     "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
@@ -257,6 +281,64 @@ def parse_apex_created_date(text: str):
         return None
 
 
+def _strip_csv_suffix(name: str) -> str:
+    text = (name or "").strip()
+    if text.lower().endswith(".csv"):
+        return text[:-4]
+    return text
+
+
+def chunk_search_key(file_prefix: str) -> str:
+    """Stem tanpa huruf retry, supaya report lama dengan link tetap ketemu."""
+    return _strip_csv_suffix(get_base_filename(f"{_strip_csv_suffix(file_prefix)}.csv"))
+
+
+def row_matches_chunk(filename_text: str, file_prefix: str) -> bool:
+    """True jika baris APEX milik chunk ini, termasuk nama retry sebelumnya."""
+    if not file_prefix:
+        return False
+    text = _strip_csv_suffix(filename_text)
+    prefix = _strip_csv_suffix(file_prefix)
+    if row_is_current(filename_text, file_prefix):
+        return True
+    base = chunk_search_key(prefix)
+    if text == base:
+        return True
+    if text.startswith(base):
+        rest = text[len(base):]
+        return bool(re.fullmatch(r"[a-zA-Z]+(?:_\d+)?|_\d+", rest))
+    return False
+
+
+def row_is_current(filename_text: str, file_prefix: str) -> bool:
+    """True jika baris ini nama upload yang sedang dipanen, plus suffix report id."""
+    if not file_prefix:
+        return False
+    text = _strip_csv_suffix(filename_text)
+    prefix = _strip_csv_suffix(file_prefix)
+    return text == prefix or text.startswith(prefix + "_")
+
+
+def _click_report_link(driver, link, filename_text: str):
+    """Klik tautan download satu baris. None kalau halaman Bad Request."""
+    href = link.get_attribute("href") or ""
+    actual_filename = filename_text
+    if "p_fn=" in href:
+        actual_filename = unquote(href.split("p_fn=")[-1])
+        actual_filename = re.sub(r"(\.csv).*", r"\1", actual_filename, flags=re.I)
+
+    link.click()
+    time.sleep(3)
+
+    if "Bad Request" in driver.page_source:
+        driver.back()
+        time.sleep(5)
+        return None
+
+    print(f"✅ Tautan download diklik: {actual_filename}")
+    return actual_filename
+
+
 def _row_created_age(row) -> float:
     """Umur report baris ini dalam detik, atau None kalau tidak terbaca."""
     try:
@@ -279,7 +361,9 @@ def click_download_link(
     end_fmt: str = None,
     deadline_ts: float = None,
     max_no_data_rounds: int = 3,
-    max_report_age: float = None
+    max_report_age: float = None,
+    max_api_error_rounds: int = 1,
+    wait_while_processing: bool = True,
 ) -> str:
     print(f"Menunggu link download {file_prefix} siap...")
     wait = WebDriverWait(driver, 30)
@@ -287,13 +371,17 @@ def click_download_link(
     NO_DATA   = "div.a-IRR-noDataMsg"
 
     if file_prefix:
-        search_key = file_prefix
+        # Cari stem tanpa huruf retry agar report sukses dari upload sebelumnya
+        # (sebelum file di-rename) masih terlihat di hasil search APEX.
+        search_key = chunk_search_key(file_prefix)
     elif customer_id and start_fmt and end_fmt:
         search_key = f"_{customer_id}_{start_fmt}_{end_fmt}_"
     else:
         raise ValueError("Harus isi file_prefix ATAU customer_id + tanggal")
 
     no_data_rounds = 0
+    wait_notices = 0
+    api_error_rounds = 0
 
     while True:
         # ⏱️ cek deadline global
@@ -337,10 +425,16 @@ def click_download_link(
 
         rows = driver.find_elements(By.CSS_SELECTOR, "table.a-IRR-table tbody tr")
 
-        # Umur report (dari kolom Created Date) untuk baris yang cocok tapi
-        # belum punya link. Dipakai menilai apakah report-nya sudah basi.
+        # Umur hanya dari baris NAMA SAAT INI. Report retry lama yang 500
+        # diabaikan (kecuali punya link download — itu recovery).
         pending_ages = []
         unknown_age = False
+        current_seen = False
+        current_on_process = False
+        current_failed_text = ""
+        saw_older_row = False
+        older_link = None
+        older_filename = ""
 
         for row in rows:
             try:
@@ -353,8 +447,14 @@ def click_download_link(
                 )
                 filename_text = filename_cell.text.strip()
 
-                if not filename_text.startswith(file_prefix):
-                    continue
+                if file_prefix:
+                    if not row_matches_chunk(filename_text, file_prefix):
+                        continue
+                    is_current = row_is_current(filename_text, file_prefix)
+                else:
+                    if not filename_text.startswith(search_key):
+                        continue
+                    is_current = True
 
                 error_cell = row.find_element(By.XPATH, './td[@headers="ERROR"]')
                 error_text = error_cell.text.strip()
@@ -364,46 +464,45 @@ def click_download_link(
                 )
                 links = download_cell.find_elements(By.TAG_NAME, "a")
 
-                # --- CEK ERROR ---
-                if error_text and error_text != "-":
-                    if any(x in error_text for x in ["500", "502", "Try Again"]):
-                        if not links:
-                            raise Exception(
-                                f"API error ({error_text}) dan tidak ada link download"
-                            )
-                        else:
-                            print(f"API error ({error_text}) tapi link tersedia, lanjut download")
+                if error_text and error_text != "-" and links:
+                    print(f"API error ({error_text}) tapi link tersedia, lanjut download")
 
-                # --- VALIDASI LINK ---
-                if not links:
-                    age = _row_created_age(row)
-                    if age is None:
-                        unknown_age = True
-                    else:
-                        pending_ages.append(age)
+                if links:
+                    if is_current:
+                        downloaded = _click_report_link(driver, links[0], filename_text)
+                        if downloaded:
+                            return downloaded
+                        continue
+                    if older_link is None:
+                        older_link = links[0]
+                        older_filename = filename_text
                     continue
 
-                link = links[0]
-                href = link.get_attribute("href")
-
-                actual_filename = filename_text
-                if "p_fn=" in href:
-                    actual_filename = unquote(href.split("p_fn=")[-1])
-                    actual_filename = re.sub(r"(\.csv).*", r"\1", actual_filename, flags=re.I)
-
-                link.click()
-                time.sleep(3)
-
-                if "Bad Request" in driver.page_source:
-                    driver.back()
-                    time.sleep(5)
+                if not is_current:
+                    saw_older_row = True
                     continue
 
-                print(f"✅ Tautan download diklik: {actual_filename}")
-                return actual_filename
+                current_seen = True
+                has_error = bool(error_text and error_text != "-")
+                age = _row_created_age(row)
+                if age is None:
+                    unknown_age = True
+                else:
+                    pending_ages.append(age)
+                if has_error and is_hard_api_error(error_text):
+                    current_failed_text = error_text
+                else:
+                    current_on_process = True
 
             except StaleElementReferenceException:
+                older_link = None
                 break
+
+        if older_link is not None:
+            print(f"Memakai report lama: {older_filename}")
+            downloaded = _click_report_link(driver, older_link, older_filename)
+            if downloaded:
+                return downloaded
 
         # Report yang dibuat jauh sebelum bot mulai menunggu tidak boleh dapat
         # jatah deadline penuh lagi: kalau yang PALING BARU pun sudah lewat
@@ -412,9 +511,56 @@ def click_download_link(
             youngest = min(pending_ages)
             if youngest > max_report_age:
                 raise StaleReportError(
-                    f"Report '{search_key}' sudah {youngest / 60:.0f} menit sejak dibuat "
+                    f"Report '{file_prefix or search_key}' sudah {youngest / 60:.0f} menit sejak dibuat "
                     f"dan belum selesai (batas {max_report_age / 60:.0f} menit)"
                 )
+
+        still_waiting = current_on_process or current_failed_text or (
+            not current_seen and saw_older_row
+        )
+        if still_waiting:
+            wait_notices += 1
+            if current_failed_text:
+                api_error_rounds += 1
+                if max_api_error_rounds and api_error_rounds >= max_api_error_rounds:
+                    raise HostApiError(
+                        f"API error ({current_failed_text}) tanpa link untuk "
+                        f"{file_prefix or search_key} setelah {api_error_rounds} kali cek"
+                    )
+            else:
+                api_error_rounds = 0
+                if not wait_while_processing:
+                    raise PendingReportError(
+                        f"Report {file_prefix or search_key} masih diproses"
+                    )
+            if wait_notices == 1 or wait_notices % 30 == 0:
+                if current_failed_text:
+                    print(
+                        f"API error ({current_failed_text}) tanpa link untuk "
+                        f"{file_prefix or search_key}; upload ulang"
+                    )
+                elif current_on_process:
+                    print(f"Report {file_prefix or search_key} masih diproses; menunggu")
+                else:
+                    print(
+                        f"Report {file_prefix or search_key} belum muncul; "
+                        "menunggu pendaftaran (retry lama diabaikan)"
+                    )
+            time.sleep(10)
+            driver.refresh()
+            continue
+
+        if not current_seen:
+            no_data_rounds += 1
+            if max_no_data_rounds and no_data_rounds >= max_no_data_rounds:
+                raise LookupError(
+                    f"Report '{file_prefix or search_key}' tidak terdaftar di host ini "
+                    f"setelah {no_data_rounds} kali cek"
+                )
+            print(
+                f"No data found untuk: {file_prefix or search_key} "
+                f"({no_data_rounds}/{max_no_data_rounds})"
+            )
 
         time.sleep(10)
         driver.refresh()

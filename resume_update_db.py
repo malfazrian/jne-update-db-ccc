@@ -42,7 +42,8 @@ def discover_sources(base_dir):
     for index, source in enumerate(sources, 1):
         worker = build_step1_worker_dir(base_dir / "temp", index, Path(source))
         if not worker.is_dir():
-            raise ValueError(f"Artefak tidak cocok dengan daftar input terakhir: {worker}")
+            # File di antrian STEP 1 yang belum kebagian worker — diproses baru.
+            continue
     return sources
 
 

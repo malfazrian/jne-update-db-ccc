@@ -213,6 +213,52 @@ def test_merge_rt_rejects_projected_duplicate_explosion(monkeypatch):
         processor().merge_rt(awb, rt, posisi_source(), last_status_zona())
 
 
+def test_revise_status_pod_non_rt_forces_claim_status_for_c01_c02():
+    source = pd.DataFrame({
+        "Status_Update": ["Un Runsheet", "Un Runsheet", "Un Runsheet"],
+        "ZONA": ["A", "C", "A"],
+        "BIG_GROUPING_CUST": ["LAZADA", "LAZADA", "LAZADA"],
+        "CODING": ["C01", "C02", "P01"],
+    })
+
+    result = processor().revise_status_pod_non_rt(source)
+
+    assert result["STATUS_POD_UPDATE"].tolist() == [
+        "Claim Missing",
+        "Claim Damage",
+        "Un Runsheet Ring 1",
+    ]
+
+
+def test_merge_rt_does_not_override_claim_coding_status():
+    awb = merge_awb()
+    awb["CODING"] = "C01"
+    awb["STATUS_POD_UPDATE"] = "Un Runsheet Ring 1"
+    rt = pd.DataFrame([{
+        "AWB - Copy": "RT1", "ORIGIN": "SUB10000", "Status_RT2": "Rejection Return",
+        "DEST_REV": "CCC", "CEK_MANIFEST": "Inbound",
+        "Return Date Ongoing": pd.NaT, "CODING": "R25",
+        "RECEIVED/REASON": "Done",
+    }])
+    posisi = pd.concat(
+        [
+            posisi_source(),
+            pd.DataFrame({
+                "Status": ["Claim Missing"],
+                "Posisi after RT": ["Claim"],
+                "Posisi after RT2": ["Destination"],
+                "GROUPING_OTS": ["Closed"],
+            }),
+        ],
+        ignore_index=True,
+    )
+
+    result = processor().merge_rt(awb, rt, posisi, last_status_zona())
+
+    assert result.loc[0, "Update Status by RT"] == "Claim Missing"
+    assert result.loc[0, "GROUPING_OTS"] == "Closed"
+
+
 def test_add_final_columns_normalizes_date_to_midnight():
     source = pd.DataFrame({
         "GROUPING_OTS": ["Closed"],

@@ -165,6 +165,24 @@ def copy_layout(source, target):
                 target.freeze_panes = element.get("topLeftCell")
 
 
+def xml_compatible_groups(sources):
+    """Group workbooks that the fast XML engine can splice together."""
+    from fast_open_xml import metadata
+    groups = []
+    skipped = []
+    index = {}
+    for path in sources:
+        info, reason = metadata(path)
+        if info is None:
+            skipped.append((Path(path), reason))
+            continue
+        if info not in index:
+            index[info] = len(groups)
+            groups.append([])
+        groups[index[info]].append(Path(path))
+    return groups, skipped
+
+
 def stream_merge(sources, target_dir, base_name, limit=MAX_ROWS, engine="auto"):
     sources = list(sources)
     if engine not in ("auto", "xml", "cells"):
@@ -296,7 +314,106 @@ def consolidate_close_folder(folder, sources=None, limit=MAX_ROWS, engine="auto"
     return _consolidate_sources(folder, sources, base_name, "close", limit, engine)
 
 
+def close_files_in(folder):
+    folder = Path(folder)
+    pattern = re.compile(r"CLOSE(?: \d+)?(?:_part\d+)?\.xlsx", re.I)
+    return {p for p in folder.iterdir() if p.is_file() and pattern.fullmatch(p.name)}
+
+
+def load_pending_close(path):
+    path = Path(path)
+    if not path.exists():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return {Path(key): {Path(item) for item in files} for key, files in data.items()}
+
+
+def save_pending_close(path, pending):
+    path = Path(path)
+    payload = {
+        str(folder): [str(item) for item in sorted(files, key=lambda item: item.name)]
+        for folder, files in pending.items() if files
+    }
+    if not payload:
+        path.unlink(missing_ok=True)
+        return
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+def pending_for(pending, folder):
+    folder = Path(folder)
+    for key, files in pending.items():
+        if key == folder:
+            return files
+    return set()
+
+
+def add_pending_close(pending, folder, files):
+    folder = Path(folder)
+    files = {Path(item) for item in files}
+    if not files:
+        return pending
+    for key in pending:
+        if key == folder:
+            pending[key].update(files)
+            return pending
+    pending[folder] = set(files)
+    return pending
+
+
+def open_month_codes(folder):
+    months = set()
+    for path in Path(folder).glob("OPEN *.xlsx"):
+        match = re.fullmatch(r"OPEN ([A-Z]{3})(?: \d+)?(?:_part\d+)?", path.stem)
+        if match:
+            months.add(match[1])
+    return months
+
+
+def consolidate_run_outputs(folders, pending_close=None, engine="auto"):
+    """Merge this run's CLOSE files, then monthly OPEN files, per folder.
+
+    A failure in one folder leaves that folder's pending CLOSE set in place and
+    continues with the remaining folders so a bad historical workbook cannot
+    block the current month.
+    """
+    remaining = {Path(key): set(files) for key, files in (pending_close or {}).items()}
+    errors = []
+    for folder in sorted(Path(item) for item in folders):
+        try:
+            sources = pending_for(remaining, folder)
+            if sources:
+                consolidate_close_folder(folder, sources, engine=engine)
+            for month in sorted(open_month_codes(folder)):
+                consolidate_folder(folder, month, engine=engine)
+            remaining = {key: files for key, files in remaining.items() if key != folder}
+        except Exception as exc:
+            print(f"Consolidation failed for {folder}: {exc}", flush=True)
+            errors.append((folder, exc))
+    return remaining, errors
+
+
 def _consolidate_sources(folder, sources, base_name, kind, limit, engine):
+    sources = [Path(p) for p in sources]
+    if engine == "auto" and len(sources) > 1:
+        groups, skipped = xml_compatible_groups(sources)
+        for path, reason in skipped:
+            print(f"Leaving {path.name} unmerged ({reason})", flush=True)
+        mergeable = [group for group in groups if len(group) >= 2]
+        covers_all = not skipped and len(mergeable) == 1 and mergeable[0] == sources
+        if not covers_all:
+            if not mergeable:
+                return _publish_sources(folder, sources, base_name, kind, limit, "cells")
+            published = []
+            for group in mergeable:
+                published.extend(
+                    _publish_sources(folder, group, group[0].stem, kind, limit, "xml")
+                )
+            return published
+    return _publish_sources(folder, sources, base_name, kind, limit, engine)
+
+
+def _publish_sources(folder, sources, base_name, kind, limit, engine):
     snapshot = {p: (p.stat().st_size, p.stat().st_mtime_ns) for p in sources}
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     backup = folder / f"_{kind}_archive" / stamp

@@ -254,10 +254,11 @@ def get_base_filename(filename: str) -> str:
 def is_already_done(tracker_path, filename, check_type="downloaded"):
     if not tracker_path.exists():
         return False
+    base_filename = get_base_filename(filename)
     with open(tracker_path, newline='', encoding='utf-8') as csvfile:
         reader = csv.DictReader(csvfile)
         for row in reader:
-            if row['filename'] == filename and row.get(check_type) == 'True':
+            if row['filename'] == base_filename and row.get(check_type) == 'True':
                 return True
     return False
 
